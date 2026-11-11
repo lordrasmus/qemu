@@ -1089,6 +1089,12 @@ struct ArchCPU {
     /* QOM property to indicate we should use the back-compat QARMA5 default */
     bool backcompat_pauth_default_use_qarma5;
 
+    /* Simulated virtually indexed data cache, see include/exec/vivt-cache.h */
+    bool vivt_cache;
+    bool vivt_cache_trace_prop;
+    uint32_t vivt_cache_size_prop;
+    uint32_t vivt_cache_ways_prop;
+
     /* Specify the number of cores in this CPU cluster. Used for the L2CTLR
      * register.
      */

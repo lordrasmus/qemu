@@ -1246,6 +1246,16 @@ static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,
         fi->type = ARMFault_Permission;
         goto do_fault;
     }
+    /*
+     * The C and B bits of the descriptor.  This regime has no other use for
+     * them, but the simulated virtually indexed cache needs to know whether
+     * the page is cacheable, so record them in the encoding the rest of the
+     * code uses: write-back, non-cacheable, or device.
+     */
+    result->cacheattrs.is_s2_format = false;
+    result->cacheattrs.shareability = 0;
+    result->cacheattrs.attrs = (desc & 8) ? 0xff : ((desc & 4) ? 0x44 : 0x00);
+
     result->f.phys_addr = phys_addr;
     return true;
 do_fault:

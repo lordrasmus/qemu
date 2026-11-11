@@ -40,6 +40,7 @@
 #include "exec/log.h"
 #include "exec/helper-proto-common.h"
 #include "exec/tlb-flags.h"
+#include "exec/vivt-cache.h"
 #include "qemu/atomic.h"
 #include "qemu/atomic128.h"
 #include "tb-internal.h"
@@ -2130,6 +2131,16 @@ static uint64_t do_ld_beN(CPUState *cpu, MMULookupPageData *p,
         return do_ld_mmio_beN(cpu, p->full, ret_be, p->addr, p->size,
                               mmu_idx, type, ra);
     }
+    if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        uint8_t buf[8];
+        int i;
+
+        vivt_cache_read(p->addr, p->haddr, buf, p->size);
+        for (i = 0; i < p->size; i++) {
+            ret_be = (ret_be << 8) | buf[i];
+        }
+        return ret_be;
+    }
 
     /*
      * It is a given that we cross a page and therefore there is no
@@ -2219,6 +2230,11 @@ static uint8_t do_ld_1(CPUState *cpu, MMULookupPageData *p, int mmu_idx,
 {
     if (unlikely(p->flags & TLB_MMIO)) {
         return do_ld_mmio_beN(cpu, p->full, 0, p->addr, 1, mmu_idx, type, ra);
+    } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        uint8_t v;
+
+        vivt_cache_read(p->addr, p->haddr, &v, 1);
+        return v;
     } else {
         return *(uint8_t *)p->haddr;
     }
@@ -2232,6 +2248,14 @@ static uint16_t do_ld_2(CPUState *cpu, MMULookupPageData *p, int mmu_idx,
     if (unlikely(p->flags & TLB_MMIO)) {
         ret = do_ld_mmio_beN(cpu, p->full, 0, p->addr, 2, mmu_idx, type, ra);
         if ((memop & MO_BSWAP) == MO_LE) {
+            ret = bswap16(ret);
+        }
+    } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        uint8_t buf[2];
+
+        vivt_cache_read(p->addr, p->haddr, buf, 2);
+        ret = lduw_he_p(buf);
+        if (memop & MO_BSWAP) {
             ret = bswap16(ret);
         }
     } else {
@@ -2254,6 +2278,14 @@ static uint32_t do_ld_4(CPUState *cpu, MMULookupPageData *p, int mmu_idx,
         if ((memop & MO_BSWAP) == MO_LE) {
             ret = bswap32(ret);
         }
+    } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        uint8_t buf[4];
+
+        vivt_cache_read(p->addr, p->haddr, buf, 4);
+        ret = ldl_he_p(buf);
+        if (memop & MO_BSWAP) {
+            ret = bswap32(ret);
+        }
     } else {
         /* Perform the load host endian. */
         ret = load_atom_4(cpu, ra, p->haddr, memop);
@@ -2272,6 +2304,14 @@ static uint64_t do_ld_8(CPUState *cpu, MMULookupPageData *p, int mmu_idx,
     if (unlikely(p->flags & TLB_MMIO)) {
         ret = do_ld_mmio_beN(cpu, p->full, 0, p->addr, 8, mmu_idx, type, ra);
         if ((memop & MO_BSWAP) == MO_LE) {
+            ret = bswap64(ret);
+        }
+    } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        uint8_t buf[8];
+
+        vivt_cache_read(p->addr, p->haddr, buf, 8);
+        ret = ldq_he_p(buf);
+        if (memop & MO_BSWAP) {
             ret = bswap64(ret);
         }
     } else {
@@ -2532,6 +2572,18 @@ static uint64_t do_st_leN(CPUState *cpu, MMULookupPageData *p,
     } else if (unlikely(p->flags & TLB_DISCARD_WRITE)) {
         return val_le >> (p->size * 8);
     }
+    if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        uint8_t buf[8];
+        uint64_t v = val_le;
+        int i;
+
+        for (i = 0; i < p->size; i++) {
+            buf[i] = v;
+            v >>= 8;
+        }
+        vivt_cache_write(p->addr, p->haddr, buf, p->size);
+        return v;
+    }
 
     /*
      * It is a given that we cross a page and therefore there is no atomicity
@@ -2623,6 +2675,8 @@ static void do_st_1(CPUState *cpu, MMULookupPageData *p, uint8_t val,
         do_st_mmio_leN(cpu, p->full, val, p->addr, 1, mmu_idx, ra);
     } else if (unlikely(p->flags & TLB_DISCARD_WRITE)) {
         /* nothing */
+    } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        vivt_cache_write(p->addr, p->haddr, &val, 1);
     } else {
         *(uint8_t *)p->haddr = val;
     }
@@ -2638,6 +2692,14 @@ static void do_st_2(CPUState *cpu, MMULookupPageData *p, uint16_t val,
         do_st_mmio_leN(cpu, p->full, val, p->addr, 2, mmu_idx, ra);
     } else if (unlikely(p->flags & TLB_DISCARD_WRITE)) {
         /* nothing */
+    } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        uint8_t buf[2];
+
+        if (memop & MO_BSWAP) {
+            val = bswap16(val);
+        }
+        stw_he_p(buf, val);
+        vivt_cache_write(p->addr, p->haddr, buf, 2);
     } else {
         /* Swap to host endian if necessary, then store. */
         if (memop & MO_BSWAP) {
@@ -2657,6 +2719,14 @@ static void do_st_4(CPUState *cpu, MMULookupPageData *p, uint32_t val,
         do_st_mmio_leN(cpu, p->full, val, p->addr, 4, mmu_idx, ra);
     } else if (unlikely(p->flags & TLB_DISCARD_WRITE)) {
         /* nothing */
+    } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        uint8_t buf[4];
+
+        if (memop & MO_BSWAP) {
+            val = bswap32(val);
+        }
+        stl_he_p(buf, val);
+        vivt_cache_write(p->addr, p->haddr, buf, 4);
     } else {
         /* Swap to host endian if necessary, then store. */
         if (memop & MO_BSWAP) {
@@ -2676,6 +2746,14 @@ static void do_st_8(CPUState *cpu, MMULookupPageData *p, uint64_t val,
         do_st_mmio_leN(cpu, p->full, val, p->addr, 8, mmu_idx, ra);
     } else if (unlikely(p->flags & TLB_DISCARD_WRITE)) {
         /* nothing */
+    } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
+        uint8_t buf[8];
+
+        if (memop & MO_BSWAP) {
+            val = bswap64(val);
+        }
+        stq_he_p(buf, val);
+        vivt_cache_write(p->addr, p->haddr, buf, 8);
     } else {
         /* Swap to host endian if necessary, then store. */
         if (memop & MO_BSWAP) {

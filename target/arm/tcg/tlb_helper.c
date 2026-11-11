@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
+#include "exec/vivt-cache.h"
+#include "exec/tlb-flags.h"
 #include "cpu.h"
 #include "helper.h"
 #include "accel/tcg/cpu-loop.h"
@@ -391,6 +393,10 @@ bool arm_cpu_tlb_fill_align(CPUState *cs, CPUTLBEntryFull *out, vaddr address,
                              &res, fi)) {
         res.f.extra.arm.pte_attrs = res.cacheattrs.attrs;
         res.f.extra.arm.shareability = res.cacheattrs.shareability;
+        if (vivt_cache_on && res.cacheattrs.attrs == 0xff) {
+            /* Normal, write-back: route accesses through the simulation */
+            res.f.tlb_fill_flags |= TLB_CACHE_SIM;
+        }
         *out = res.f;
         return true;
     }

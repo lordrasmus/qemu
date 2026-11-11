@@ -7,6 +7,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "exec/vivt-cache.h"
 #include "qemu/log.h"
 #include "qemu/cutils.h"
 #include "trace.h"
@@ -3157,6 +3158,99 @@ static const ARMCPRegInfo cache_test_clean_cp_reginfo[] = {
     { .name = "TCI_DCACHE", .cp = 15, .crn = 7, .crm = 14, .opc1 = 0, .opc2 = 3,
       .access = PL0_R, .type = ARM_CP_CONST | ARM_CP_NO_RAW,
       .resetvalue = (1 << 30) },
+};
+
+/*
+ * Cache maintenance acting on the simulated virtually indexed cache.
+ * Registered with ARM_CP_OVERRIDE after the generic NOP entries, and only
+ * when the simulation is switched on.  Set/way operations are treated as
+ * acting on the whole cache: a guest that uses them walks every set anyway,
+ * so the end state is the same and the model stays simple.
+ */
+static void vivt_inval_mva(CPUARMState *env, const ARMCPRegInfo *ri,
+                           uint64_t value)
+{
+    vivt_cache_maint_mva(value, VIVT_INVALIDATE);
+}
+
+static void vivt_clean_mva(CPUARMState *env, const ARMCPRegInfo *ri,
+                           uint64_t value)
+{
+    vivt_cache_maint_mva(value, VIVT_CLEAN);
+}
+
+static void vivt_flush_mva(CPUARMState *env, const ARMCPRegInfo *ri,
+                           uint64_t value)
+{
+    vivt_cache_maint_mva(value, VIVT_CLEAN | VIVT_INVALIDATE);
+}
+
+static void vivt_inval_all(CPUARMState *env, const ARMCPRegInfo *ri,
+                           uint64_t value)
+{
+    vivt_cache_maint_all(VIVT_INVALIDATE);
+}
+
+static void vivt_clean_all(CPUARMState *env, const ARMCPRegInfo *ri,
+                           uint64_t value)
+{
+    vivt_cache_maint_all(VIVT_CLEAN);
+}
+
+static void vivt_flush_all(CPUARMState *env, const ARMCPRegInfo *ri,
+                           uint64_t value)
+{
+    vivt_cache_maint_all(VIVT_CLEAN | VIVT_INVALIDATE);
+}
+
+/*
+ * Test-and-clean: the guest loops until bit 30 says the cache is clean.
+ * Do the whole cache in one go and report it clean, so the loop ends after
+ * one iteration.
+ */
+static uint64_t vivt_test_clean(CPUARMState *env, const ARMCPRegInfo *ri)
+{
+    vivt_cache_maint_all(VIVT_CLEAN);
+    return 1 << 30;
+}
+
+static uint64_t vivt_test_flush(CPUARMState *env, const ARMCPRegInfo *ri)
+{
+    vivt_cache_maint_all(VIVT_CLEAN | VIVT_INVALIDATE);
+    return 1 << 30;
+}
+
+static const ARMCPRegInfo vivt_cache_cp_reginfo[] = {
+    { .name = "VIVT_DINVAL_ALL", .cp = 15, .crn = 7, .crm = 6, .opc1 = 0,
+      .opc2 = 0, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .writefn = vivt_inval_all },
+    { .name = "VIVT_DINVAL_MVA", .cp = 15, .crn = 7, .crm = 6, .opc1 = 0,
+      .opc2 = 1, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .writefn = vivt_inval_mva },
+    { .name = "VIVT_DINVAL_SW", .cp = 15, .crn = 7, .crm = 6, .opc1 = 0,
+      .opc2 = 2, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .writefn = vivt_inval_all },
+    { .name = "VIVT_DCLEAN_MVA", .cp = 15, .crn = 7, .crm = 10, .opc1 = 0,
+      .opc2 = 1, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .writefn = vivt_clean_mva },
+    { .name = "VIVT_DCLEAN_SW", .cp = 15, .crn = 7, .crm = 10, .opc1 = 0,
+      .opc2 = 2, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .writefn = vivt_clean_all },
+    { .name = "VIVT_TC_DCACHE", .cp = 15, .crn = 7, .crm = 10, .opc1 = 0,
+      .opc2 = 3, .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .readfn = vivt_test_clean },
+    { .name = "VIVT_DFLUSH_ALL", .cp = 15, .crn = 7, .crm = 14, .opc1 = 0,
+      .opc2 = 0, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .writefn = vivt_flush_all },
+    { .name = "VIVT_DFLUSH_MVA", .cp = 15, .crn = 7, .crm = 14, .opc1 = 0,
+      .opc2 = 1, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .writefn = vivt_flush_mva },
+    { .name = "VIVT_DFLUSH_SW", .cp = 15, .crn = 7, .crm = 14, .opc1 = 0,
+      .opc2 = 2, .access = PL1_W, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .writefn = vivt_flush_all },
+    { .name = "VIVT_TCI_DCACHE", .cp = 15, .crn = 7, .crm = 14, .opc1 = 0,
+      .opc2 = 3, .access = PL0_R, .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .readfn = vivt_test_flush },
 };
 
 static const ARMCPRegInfo strongarm_cp_reginfo[] = {
@@ -7881,6 +7975,12 @@ void register_cp_regs_for_features(ARMCPU *cpu)
 
     define_pm_cpregs(cpu);
     define_gcs_cpregs(cpu);
+
+    if (vivt_cache_on) {
+        /* Replaces the NOP entries registered above. */
+        define_arm_cp_regs(cpu, vivt_cache_cp_reginfo);
+        vivt_cache_init();
+    }
 }
 
 /*

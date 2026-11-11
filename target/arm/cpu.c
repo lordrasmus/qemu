@@ -19,6 +19,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "exec/vivt-cache.h"
 #include "qemu/qemu-print.h"
 #include "qemu/timer.h"
 #include "qemu/log.h"
@@ -2442,6 +2443,18 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
     }
 #endif
 
+    /* Must be set before register_cp_regs_for_features() looks at it. */
+    if (cpu->vivt_cache) {
+        vivt_cache_on = true;
+        vivt_cache_trace = cpu->vivt_cache_trace_prop;
+        if (cpu->vivt_cache_size_prop) {
+            vivt_cache_size = cpu->vivt_cache_size_prop;
+        }
+        if (cpu->vivt_cache_ways_prop) {
+            vivt_cache_ways = cpu->vivt_cache_ways_prop;
+        }
+    }
+
     register_cp_regs_for_features(cpu);
     arm_cpu_register_gdb_regs_for_features(cpu);
     arm_cpu_register_gdb_commands(cpu);
@@ -2543,6 +2556,16 @@ static const Property arm_cpu_properties[] = {
     DEFINE_PROP_BOOL("backcompat-cntfrq", ARMCPU, backcompat_cntfrq, false),
     DEFINE_PROP_BOOL("backcompat-pauth-default-use-qarma5", ARMCPU,
                       backcompat_pauth_default_use_qarma5, false),
+    /*
+     * Debug aid: simulate a virtually indexed, virtually tagged data cache,
+     * so that a guest which forgets its cache maintenance misbehaves here the
+     * way it would on such hardware.  Every access to a cacheable page then
+     * leaves the TCG fast path, so this is slow and off by default.
+     */
+    DEFINE_PROP_BOOL("vivt-cache", ARMCPU, vivt_cache, false),
+    DEFINE_PROP_BOOL("vivt-cache-trace", ARMCPU, vivt_cache_trace_prop, false),
+    DEFINE_PROP_UINT32("vivt-cache-size", ARMCPU, vivt_cache_size_prop, 16384),
+    DEFINE_PROP_UINT32("vivt-cache-ways", ARMCPU, vivt_cache_ways_prop, 4),
 };
 
 static const gchar *arm_gdb_arch_name(CPUState *cs)
