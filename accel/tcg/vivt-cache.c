@@ -7,6 +7,8 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "exec/vivt-cache.h"
+#include "system/memory.h"
+#include "system/address-spaces.h"
 
 bool vivt_cache_on;
 bool vivt_cache_trace;
@@ -22,7 +24,15 @@ void vivt_cache_init(void)
     if (!vivt_cache_on || cache.lines) {
         return;
     }
+    if (vivt_cache_ways < 1) {
+        vivt_cache_ways = 1;
+    }
     nlines = vivt_cache_size / VIVT_LINE_SIZE;
+    if (nlines < vivt_cache_ways) {
+        nlines = vivt_cache_ways;
+        vivt_cache_size = nlines * VIVT_LINE_SIZE;
+    }
+    nlines -= nlines % vivt_cache_ways;
     cache.ways = vivt_cache_ways;
     cache.sets = nlines / cache.ways;
     cache.lines = g_new0(VivtCacheLine, nlines);
@@ -46,7 +56,13 @@ static void writeback(VivtCacheLine *l)
     if (!l->valid || !l->dirty) {
         return;
     }
-    memcpy(l->haddr, l->data, VIVT_LINE_SIZE);
+    /*
+     * Not a memcpy to the host pointer: the write has to go through the
+     * memory API so that dirty tracking sees it and any translated code on
+     * the page is thrown away.  The host pointer is kept only to fill lines.
+     */
+    address_space_write(&address_space_memory, l->paddr,
+                        MEMTXATTRS_UNSPECIFIED, l->data, VIVT_LINE_SIZE);
     l->dirty = false;
     cache.writebacks++;
     if (vivt_cache_trace) {
@@ -55,7 +71,7 @@ static void writeback(VivtCacheLine *l)
 }
 
 /* Find the line for @addr, filling it from memory on a miss. */
-static VivtCacheLine *lookup(vaddr addr, uint8_t *haddr)
+static VivtCacheLine *lookup(vaddr addr, hwaddr paddr, uint8_t *haddr)
 {
     unsigned s = set_of(addr), w;
     vaddr tag = tag_of(addr);
@@ -86,6 +102,7 @@ static VivtCacheLine *lookup(vaddr addr, uint8_t *haddr)
 
     cache.misses++;
     victim->tag = tag;
+    victim->paddr = paddr - (addr - tag);
     victim->haddr = haddr - (addr - tag);
     victim->valid = true;
     victim->dirty = false;
@@ -101,21 +118,23 @@ static VivtCacheLine *lookup(vaddr addr, uint8_t *haddr)
  * One access may straddle two lines; a line never straddles a page, so the
  * host address stays contiguous and can be advanced along with the guest one.
  */
-void vivt_cache_read(vaddr addr, void *haddr, void *buf, unsigned size)
+void vivt_cache_read(vaddr addr, hwaddr paddr, void *haddr,
+                     void *buf, unsigned size)
 {
     uint8_t *dst = buf, *h = haddr;
 
     while (size) {
         unsigned off = addr & (VIVT_LINE_SIZE - 1);
         unsigned n = MIN(size, VIVT_LINE_SIZE - off);
-        VivtCacheLine *l = lookup(addr, h);
+        VivtCacheLine *l = lookup(addr, paddr, h);
 
         memcpy(dst, l->data + off, n);
-        addr += n; dst += n; h += n; size -= n;
+        addr += n; paddr += n; dst += n; h += n; size -= n;
     }
 }
 
-void vivt_cache_write(vaddr addr, void *haddr, const void *buf, unsigned size)
+void vivt_cache_write(vaddr addr, hwaddr paddr, void *haddr,
+                      const void *buf, unsigned size)
 {
     const uint8_t *src = buf;
     uint8_t *h = haddr;
@@ -123,11 +142,11 @@ void vivt_cache_write(vaddr addr, void *haddr, const void *buf, unsigned size)
     while (size) {
         unsigned off = addr & (VIVT_LINE_SIZE - 1);
         unsigned n = MIN(size, VIVT_LINE_SIZE - off);
-        VivtCacheLine *l = lookup(addr, h);
+        VivtCacheLine *l = lookup(addr, paddr, h);
 
         memcpy(l->data + off, src, n);
         l->dirty = true;
-        addr += n; src += n; h += n; size -= n;
+        addr += n; paddr += n; src += n; h += n; size -= n;
     }
 }
 

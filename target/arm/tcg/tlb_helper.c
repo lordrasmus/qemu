@@ -393,8 +393,15 @@ bool arm_cpu_tlb_fill_align(CPUState *cs, CPUTLBEntryFull *out, vaddr address,
                              &res, fi)) {
         res.f.extra.arm.pte_attrs = res.cacheattrs.attrs;
         res.f.extra.arm.shareability = res.cacheattrs.shareability;
-        if (vivt_cache_on && res.cacheattrs.attrs == 0xff) {
-            /* Normal, write-back: route accesses through the simulation */
+        /*
+         * Simulate the cache only for pages the guest marks normal
+         * write-back, and only while it has the data cache switched on.
+         * Write-through pages (0xaa) are left alone: the model has no
+         * write-through mode, and treating them as write-back would invent
+         * stale data the hardware would not produce.
+         */
+        if (vivt_cache_on && res.cacheattrs.attrs == 0xff &&
+            (arm_sctlr(&cpu->env, arm_current_el(&cpu->env)) & SCTLR_C)) {
             res.f.tlb_fill_flags |= TLB_CACHE_SIM;
         }
         *out = res.f;

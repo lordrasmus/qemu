@@ -1254,7 +1254,20 @@ static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,
      */
     result->cacheattrs.is_s2_format = false;
     result->cacheattrs.shareability = 0;
-    result->cacheattrs.attrs = (desc & 8) ? 0xff : ((desc & 4) ? 0x44 : 0x00);
+    switch ((desc >> 2) & 3) {
+    case 0:                                  /* uncached, unbuffered */
+        result->cacheattrs.attrs = 0x00;
+        break;
+    case 1:                                  /* uncached, buffered */
+        result->cacheattrs.attrs = 0x44;
+        break;
+    case 2:                                  /* cached, write-through */
+        result->cacheattrs.attrs = 0xaa;
+        break;
+    default:                                 /* cached, write-back */
+        result->cacheattrs.attrs = 0xff;
+        break;
+    }
 
     result->f.phys_addr = phys_addr;
     return true;

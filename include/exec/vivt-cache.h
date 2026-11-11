@@ -12,12 +12,14 @@
 #define EXEC_VIVT_CACHE_H
 
 #include "exec/vaddr.h"
+#include "exec/hwaddr.h"
 
 #define VIVT_LINE_BITS   5
 #define VIVT_LINE_SIZE   (1u << VIVT_LINE_BITS)
 
 typedef struct VivtCacheLine {
     vaddr tag;              /* virtual address of the line, or 0 if !valid */
+    hwaddr paddr;           /* physical address it was filled from */
     uint8_t *haddr;         /* host address of the same line */
     uint64_t lru;           /* access stamp, for replacement */
     bool valid;
@@ -43,8 +45,10 @@ extern unsigned vivt_cache_ways;
 void vivt_cache_init(void);
 
 /* Data path, called from the softmmu load/store helpers. */
-void vivt_cache_read(vaddr addr, void *haddr, void *buf, unsigned size);
-void vivt_cache_write(vaddr addr, void *haddr, const void *buf, unsigned size);
+void vivt_cache_read(vaddr addr, hwaddr paddr, void *haddr,
+                     void *buf, unsigned size);
+void vivt_cache_write(vaddr addr, hwaddr paddr, void *haddr,
+                      const void *buf, unsigned size);
 
 /*
  * Maintenance.  @op is a bitmask: clean writes dirty lines back, invalidate
