@@ -6,6 +6,8 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/error-report.h"
+#include "qemu/host-utils.h"
 #include "exec/vivt-cache.h"
 #include "system/memory.h"
 #include "system/address-spaces.h"
@@ -32,15 +34,23 @@ void vivt_cache_init(void)
     if (!vivt_cache_on || cache.lines) {
         return;
     }
-    if (vivt_cache_ways < 1) {
-        vivt_cache_ways = 1;
-    }
+    /*
+     * Powers of two only.  Maintenance by set and way takes the way from the
+     * top bits of the operand and the set from where the index sits in an
+     * address; with any other geometry those fields overlap and the
+     * operation lands on the wrong line.
+     */
     nlines = vivt_cache_size / VIVT_LINE_SIZE;
-    if (nlines < vivt_cache_ways) {
-        nlines = vivt_cache_ways;
-        vivt_cache_size = nlines * VIVT_LINE_SIZE;
+    if (!is_power_of_2(vivt_cache_ways) ||
+        !is_power_of_2(vivt_cache_size) ||
+        vivt_cache_size % VIVT_LINE_SIZE ||
+        nlines < vivt_cache_ways ||
+        !is_power_of_2(nlines / vivt_cache_ways)) {
+        error_report("vivt-cache: size %u and ways %u do not give a power of "
+                     "two number of sets of %u byte lines",
+                     vivt_cache_size, vivt_cache_ways, VIVT_LINE_SIZE);
+        exit(1);
     }
-    nlines -= nlines % vivt_cache_ways;
     cache.ways = vivt_cache_ways;
     cache.sets = nlines / cache.ways;
     cache.lines = g_new0(VivtCacheLine, nlines);
@@ -67,15 +77,21 @@ static void writeback(VivtCacheLine *l)
         return;
     }
     /*
-     * Not a memcpy to the host pointer: the write has to go through the
-     * memory API so that dirty tracking sees it and any translated code on
-     * the page is thrown away.  The host pointer is kept only to fill lines.
+     * Through the memory API, not a host pointer: dirty tracking has to see
+     * the write and any translated code on the page has to be thrown away.
+     */
+    /*
+     * A failure here cannot be carried: the caller is about to drop or
+     * overwrite the line, so the data would be gone and every later answer
+     * from the model would be built on it.  On ordinary RAM this does not
+     * happen, and if it does the run is worthless anyway.
      */
     if (address_space_write(&address_space_memory, l->paddr,
                             MEMTXATTRS_UNSPECIFIED, l->data,
                             VIVT_LINE_SIZE) != MEMTX_OK) {
-        qemu_log("vivt-cache: writeback of 0x%" VADDR_PRIx " failed\n", l->tag);
-        return;                 /* keep it dirty, do not pretend it landed */
+        error_report("vivt-cache: writing line 0x%" VADDR_PRIx " back to "
+                     "0x%" HWADDR_PRIx " failed", l->tag, l->paddr);
+        abort();
     }
     l->dirty = false;
     cache.writebacks++;
@@ -127,8 +143,13 @@ static VivtCacheLine *lookup(vaddr addr, hwaddr paddr, bool allocate)
     victim->valid = true;
     victim->dirty = false;
     victim->lru = ++cache.stamp;
-    address_space_read(&address_space_memory, victim->paddr,
-                       MEMTXATTRS_UNSPECIFIED, victim->data, VIVT_LINE_SIZE);
+    if (address_space_read(&address_space_memory, victim->paddr,
+                           MEMTXATTRS_UNSPECIFIED, victim->data,
+                           VIVT_LINE_SIZE) != MEMTX_OK) {
+        error_report("vivt-cache: filling line 0x%" VADDR_PRIx " from "
+                     "0x%" HWADDR_PRIx " failed", tag, victim->paddr);
+        abort();
+    }
     if (vivt_cache_trace) {
         qemu_log("vivt-cache: fill va=0x%" VADDR_PRIx " set=%u\n", tag, s);
     }
@@ -167,8 +188,13 @@ void vivt_cache_write(vaddr addr, hwaddr paddr, const void *buf, unsigned size)
             l->dirty = true;
         } else {
             /* Write miss without allocation: straight to memory. */
-            address_space_write(&address_space_memory, paddr,
-                                MEMTXATTRS_UNSPECIFIED, src, n);
+            if (address_space_write(&address_space_memory, paddr,
+                                    MEMTXATTRS_UNSPECIFIED, src,
+                                    n) != MEMTX_OK) {
+                error_report("vivt-cache: write-through to 0x%" HWADDR_PRIx
+                             " failed", paddr);
+                abort();
+            }
         }
         addr += n; paddr += n; src += n; size -= n;
     }

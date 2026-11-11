@@ -7,8 +7,9 @@
  */
 
 #include "qemu/osdep.h"
-#ifndef CONFIG_USER_ONLY
+#if !defined(CONFIG_USER_ONLY) && defined(CONFIG_TCG)
 #include "exec/vivt-cache.h"
+#define HAVE_VIVT_CACHE 1
 #endif
 #include "qemu/log.h"
 #include "qemu/cutils.h"
@@ -3162,13 +3163,11 @@ static const ARMCPRegInfo cache_test_clean_cp_reginfo[] = {
       .resetvalue = (1 << 30) },
 };
 
-#ifndef CONFIG_USER_ONLY
+#ifdef HAVE_VIVT_CACHE
 /*
  * Cache maintenance acting on the simulated virtually indexed cache.
  * Registered with ARM_CP_OVERRIDE after the generic NOP entries, and only
- * when the simulation is switched on.  Set/way operations are treated as
- * acting on the whole cache: a guest that uses them walks every set anyway,
- * so the end state is the same and the model stays simple.
+ * when the simulation is switched on.
  */
 static void vivt_inval_mva(CPUARMState *env, const ARMCPRegInfo *ri,
                            uint64_t value)
@@ -3210,12 +3209,6 @@ static void vivt_flush_sw(CPUARMState *env, const ARMCPRegInfo *ri,
                           uint64_t value)
 {
     vivt_cache_maint_set_way(value, VIVT_CLEAN | VIVT_INVALIDATE);
-}
-
-static void vivt_clean_all(CPUARMState *env, const ARMCPRegInfo *ri,
-                           uint64_t value)
-{
-    vivt_cache_maint_all(VIVT_CLEAN);
 }
 
 static void vivt_flush_all(CPUARMState *env, const ARMCPRegInfo *ri,
@@ -3277,7 +3270,7 @@ static const ARMCPRegInfo vivt_cache_cp_reginfo[] = {
       .readfn = vivt_test_flush },
 };
 
-#endif /* !CONFIG_USER_ONLY */
+#endif /* HAVE_VIVT_CACHE */
 
 static const ARMCPRegInfo strongarm_cp_reginfo[] = {
     /* Ignore ReadBuffer accesses */
@@ -8002,7 +7995,7 @@ void register_cp_regs_for_features(ARMCPU *cpu)
     define_pm_cpregs(cpu);
     define_gcs_cpregs(cpu);
 
-#ifndef CONFIG_USER_ONLY
+#ifdef HAVE_VIVT_CACHE
     if (vivt_cache_on) {
         /* Replaces the NOP entries registered above. */
         define_arm_cp_regs(cpu, vivt_cache_cp_reginfo);

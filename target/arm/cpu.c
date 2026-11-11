@@ -19,8 +19,9 @@
  */
 
 #include "qemu/osdep.h"
-#ifndef CONFIG_USER_ONLY
+#if !defined(CONFIG_USER_ONLY) && defined(CONFIG_TCG)
 #include "exec/vivt-cache.h"
+#define HAVE_VIVT_CACHE 1
 #endif
 #include "qemu/qemu-print.h"
 #include "qemu/timer.h"
@@ -341,7 +342,7 @@ static void arm_cpu_reset_hold(Object *obj, ResetType type)
 
     trace_arm_cpu_reset(arm_cpu_mp_affinity(cpu));
 
-#ifndef CONFIG_USER_ONLY
+#ifdef HAVE_VIVT_CACHE
     if (vivt_cache_on) {
         /*
          * Drop every line.  Carrying dirty ones across a reset would write
@@ -2456,7 +2457,7 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
     }
 #endif
 
-#ifndef CONFIG_USER_ONLY
+#ifdef HAVE_VIVT_CACHE
     /* Must be set before register_cp_regs_for_features() looks at it. */
     if (cpu->vivt_cache) {
         vivt_cache_on = true;
