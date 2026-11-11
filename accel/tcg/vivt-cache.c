@@ -157,8 +157,9 @@ static VivtCacheLine *lookup(vaddr addr, hwaddr paddr, bool allocate)
 }
 
 /*
- * One access may straddle two lines; a line never straddles a page, so the
- * host address stays contiguous and can be advanced along with the guest one.
+ * One access may straddle two lines, but never two pages: the caller has
+ * already split those, so the physical address can be advanced along with
+ * the virtual one.
  */
 void vivt_cache_read(vaddr addr, hwaddr paddr, void *buf, unsigned size)
 {

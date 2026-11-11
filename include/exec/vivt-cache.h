@@ -2,11 +2,23 @@
 /*
  * Simulated virtually indexed, virtually tagged data cache.
  *
- * Debug aid, not a model of any particular part: it exists so that a guest
- * which forgets its cache maintenance misbehaves under TCG the way it would
- * on hardware whose data cache is indexed by virtual address.  Off unless
- * the CPU property asks for it, since every access to a simulated page then
- * leaves the TCG fast path.
+ * Debug aid: it exists so that a guest which forgets its cache maintenance
+ * misbehaves under TCG the way it would on hardware whose data cache is
+ * indexed by virtual address.  Shaped after the Marvell Sheeva PJ1
+ * (Feroceon, ARMv5TE): 16 KB, 4-way, 32 byte lines, write-back,
+ * write-allocate, with a physical tag per line so that a clean knows where
+ * to put it.  Geometry and allocation policy are properties, so a plain
+ * ARM926EJ-S can be had by switching write-allocate off.
+ *
+ * Off unless the CPU property asks for it, since every access to a
+ * simulated page then leaves the TCG fast path.
+ *
+ * What it does not model: the cache type register still reports what the
+ * CPU model always reported, so a guest sizing its maintenance loops from
+ * CTR will cover more than there is, which is harmless.  Feroceon's own
+ * range operations (cp15, opc1 5, c15) are not implemented; a kernel built
+ * for proc-feroceon rather than proc-arm926 would use them and its
+ * maintenance would be lost.
  */
 #ifndef EXEC_VIVT_CACHE_H
 #define EXEC_VIVT_CACHE_H

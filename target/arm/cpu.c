@@ -2460,6 +2460,16 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
 #ifdef HAVE_VIVT_CACHE
     /* Must be set before register_cp_regs_for_features() looks at it. */
     if (cpu->vivt_cache) {
+        /*
+         * The model is of an ARMv4/ARMv5 cache, and its maintenance
+         * operations are registered with ARM_CP_OVERRIDE, which would take
+         * them away from a later core that defines the same encodings.
+         */
+        if (arm_feature(&cpu->env, ARM_FEATURE_V6)) {
+            error_setg(errp, "vivt-cache: only for cores whose cache is "
+                       "indexed by virtual address, ARMv4 and ARMv5");
+            return;
+        }
         vivt_cache_on = true;
         vivt_cache_trace = cpu->vivt_cache_trace_prop;
         if (cpu->vivt_cache_size_prop) {
