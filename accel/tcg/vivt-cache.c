@@ -12,6 +12,14 @@
 
 bool vivt_cache_on;
 bool vivt_cache_trace;
+/*
+ * Whether a write miss takes a line.  The Marvell Sheeva PJ1 (Feroceon,
+ * ARMv5TE, the part this was written for) allocates on a write; a plain
+ * ARM926EJ-S allocates on a read miss only and sends a write miss to memory
+ * through the write buffer.  Getting this wrong in either direction invents
+ * or hides stale aliases, so it follows the part being modelled.
+ */
+bool vivt_cache_write_allocate = true;
 unsigned vivt_cache_size = 16 * 1024;   /* ARM926 default */
 unsigned vivt_cache_ways = 4;
 
@@ -37,8 +45,10 @@ void vivt_cache_init(void)
     cache.sets = nlines / cache.ways;
     cache.lines = g_new0(VivtCacheLine, nlines);
 
-    qemu_log("vivt-cache: %u bytes, %u-way, %u sets, %u byte lines\n",
-             vivt_cache_size, cache.ways, cache.sets, VIVT_LINE_SIZE);
+    qemu_log("vivt-cache: %u bytes, %u-way, %u sets, %u byte lines, "
+             "%s-allocate\n",
+             cache.sets * cache.ways * VIVT_LINE_SIZE, cache.ways, cache.sets,
+             VIVT_LINE_SIZE, vivt_cache_write_allocate ? "write" : "read");
 }
 
 static inline unsigned set_of(vaddr addr)
@@ -61,8 +71,12 @@ static void writeback(VivtCacheLine *l)
      * memory API so that dirty tracking sees it and any translated code on
      * the page is thrown away.  The host pointer is kept only to fill lines.
      */
-    address_space_write(&address_space_memory, l->paddr,
-                        MEMTXATTRS_UNSPECIFIED, l->data, VIVT_LINE_SIZE);
+    if (address_space_write(&address_space_memory, l->paddr,
+                            MEMTXATTRS_UNSPECIFIED, l->data,
+                            VIVT_LINE_SIZE) != MEMTX_OK) {
+        qemu_log("vivt-cache: writeback of 0x%" VADDR_PRIx " failed\n", l->tag);
+        return;                 /* keep it dirty, do not pretend it landed */
+    }
     l->dirty = false;
     cache.writebacks++;
     if (vivt_cache_trace) {
@@ -70,8 +84,11 @@ static void writeback(VivtCacheLine *l)
     }
 }
 
-/* Find the line for @addr, filling it from memory on a miss. */
-static VivtCacheLine *lookup(vaddr addr, hwaddr paddr, uint8_t *haddr)
+/*
+ * Find the line for @addr.  Returns NULL on a miss when @allocate is false,
+ * which is what a write miss does on a read-allocate cache.
+ */
+static VivtCacheLine *lookup(vaddr addr, hwaddr paddr, bool allocate)
 {
     unsigned s = set_of(addr), w;
     vaddr tag = tag_of(addr);
@@ -90,6 +107,10 @@ static VivtCacheLine *lookup(vaddr addr, hwaddr paddr, uint8_t *haddr)
             victim = l;
         }
     }
+    if (!allocate) {
+        cache.misses++;
+        return NULL;
+    }
     if (!victim) {
         victim = &set[0];
         for (w = 1; w < cache.ways; w++) {
@@ -103,11 +124,11 @@ static VivtCacheLine *lookup(vaddr addr, hwaddr paddr, uint8_t *haddr)
     cache.misses++;
     victim->tag = tag;
     victim->paddr = paddr - (addr - tag);
-    victim->haddr = haddr - (addr - tag);
     victim->valid = true;
     victim->dirty = false;
     victim->lru = ++cache.stamp;
-    memcpy(victim->data, victim->haddr, VIVT_LINE_SIZE);
+    address_space_read(&address_space_memory, victim->paddr,
+                       MEMTXATTRS_UNSPECIFIED, victim->data, VIVT_LINE_SIZE);
     if (vivt_cache_trace) {
         qemu_log("vivt-cache: fill va=0x%" VADDR_PRIx " set=%u\n", tag, s);
     }
@@ -118,35 +139,38 @@ static VivtCacheLine *lookup(vaddr addr, hwaddr paddr, uint8_t *haddr)
  * One access may straddle two lines; a line never straddles a page, so the
  * host address stays contiguous and can be advanced along with the guest one.
  */
-void vivt_cache_read(vaddr addr, hwaddr paddr, void *haddr,
-                     void *buf, unsigned size)
+void vivt_cache_read(vaddr addr, hwaddr paddr, void *buf, unsigned size)
 {
-    uint8_t *dst = buf, *h = haddr;
+    uint8_t *dst = buf;
 
     while (size) {
         unsigned off = addr & (VIVT_LINE_SIZE - 1);
         unsigned n = MIN(size, VIVT_LINE_SIZE - off);
-        VivtCacheLine *l = lookup(addr, paddr, h);
+        VivtCacheLine *l = lookup(addr, paddr, true);
 
         memcpy(dst, l->data + off, n);
-        addr += n; paddr += n; dst += n; h += n; size -= n;
+        addr += n; paddr += n; dst += n; size -= n;
     }
 }
 
-void vivt_cache_write(vaddr addr, hwaddr paddr, void *haddr,
-                      const void *buf, unsigned size)
+void vivt_cache_write(vaddr addr, hwaddr paddr, const void *buf, unsigned size)
 {
     const uint8_t *src = buf;
-    uint8_t *h = haddr;
 
     while (size) {
         unsigned off = addr & (VIVT_LINE_SIZE - 1);
         unsigned n = MIN(size, VIVT_LINE_SIZE - off);
-        VivtCacheLine *l = lookup(addr, paddr, h);
+        VivtCacheLine *l = lookup(addr, paddr, vivt_cache_write_allocate);
 
-        memcpy(l->data + off, src, n);
-        l->dirty = true;
-        addr += n; paddr += n; src += n; h += n; size -= n;
+        if (l) {
+            memcpy(l->data + off, src, n);
+            l->dirty = true;
+        } else {
+            /* Write miss without allocation: straight to memory. */
+            address_space_write(&address_space_memory, paddr,
+                                MEMTXATTRS_UNSPECIFIED, src, n);
+        }
+        addr += n; paddr += n; src += n; size -= n;
     }
 }
 
@@ -183,6 +207,41 @@ void vivt_cache_maint_mva(vaddr addr, int op)
     }
 }
 
+/*
+ * Maintenance by set and way.  ARM926 puts the way in the top bits of the
+ * operand and the index where the set index sits in an address, so this acts
+ * on exactly one line, as the hardware does.  Treating it as the whole cache
+ * would be destructive for a plain invalidate: it would throw away dirty
+ * lines the hardware keeps, and report data loss that does not happen.
+ */
+void vivt_cache_maint_set_way(uint32_t rd, int op)
+{
+    unsigned ways_bits = 31 - __builtin_clz(cache.ways ? cache.ways : 1);
+    unsigned way = ways_bits ? (rd >> (32 - ways_bits)) : 0;
+    unsigned s = (rd >> VIVT_LINE_BITS) % cache.sets;
+    VivtCacheLine *l;
+
+    cache.maint_ops++;
+    if (way >= cache.ways) {
+        return;
+    }
+    l = &cache.lines[s * cache.ways + way];
+    if (!l->valid) {
+        return;
+    }
+    if (vivt_cache_trace) {
+        qemu_log("vivt-cache: maint set=%u way=%u va=0x%" VADDR_PRIx "%s\n",
+                 s, way, l->tag, l->dirty ? " (dirty)" : "");
+    }
+    if (op & VIVT_CLEAN) {
+        writeback(l);
+    }
+    if (op & VIVT_INVALIDATE) {
+        l->valid = false;
+        l->dirty = false;
+    }
+}
+
 void vivt_cache_maint_all(int op)
 {
     unsigned i, n = cache.sets * cache.ways;
@@ -206,6 +265,16 @@ void vivt_cache_maint_all(int op)
             l->valid = false;
             l->dirty = false;
         }
+    }
+}
+
+void vivt_cache_reset(void)
+{
+    unsigned i, n = cache.sets * cache.ways;
+
+    for (i = 0; i < n; i++) {
+        cache.lines[i].valid = false;
+        cache.lines[i].dirty = false;
     }
 }
 

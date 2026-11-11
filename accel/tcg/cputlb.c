@@ -2146,7 +2146,7 @@ static uint64_t do_ld_beN(CPUState *cpu, MMULookupPageData *p,
         uint8_t buf[8];
         int i;
 
-        vivt_cache_read(p->addr, vivt_pa(p), p->haddr, buf, p->size);
+        vivt_cache_read(p->addr, vivt_pa(p), buf, p->size);
         for (i = 0; i < p->size; i++) {
             ret_be = (ret_be << 8) | buf[i];
         }
@@ -2244,7 +2244,7 @@ static uint8_t do_ld_1(CPUState *cpu, MMULookupPageData *p, int mmu_idx,
     } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
         uint8_t v;
 
-        vivt_cache_read(p->addr, vivt_pa(p), p->haddr, &v, 1);
+        vivt_cache_read(p->addr, vivt_pa(p), &v, 1);
         return v;
     } else {
         return *(uint8_t *)p->haddr;
@@ -2264,7 +2264,7 @@ static uint16_t do_ld_2(CPUState *cpu, MMULookupPageData *p, int mmu_idx,
     } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
         uint8_t buf[2];
 
-        vivt_cache_read(p->addr, vivt_pa(p), p->haddr, buf, 2);
+        vivt_cache_read(p->addr, vivt_pa(p), buf, 2);
         ret = lduw_he_p(buf);
         if (memop & MO_BSWAP) {
             ret = bswap16(ret);
@@ -2292,7 +2292,7 @@ static uint32_t do_ld_4(CPUState *cpu, MMULookupPageData *p, int mmu_idx,
     } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
         uint8_t buf[4];
 
-        vivt_cache_read(p->addr, vivt_pa(p), p->haddr, buf, 4);
+        vivt_cache_read(p->addr, vivt_pa(p), buf, 4);
         ret = ldl_he_p(buf);
         if (memop & MO_BSWAP) {
             ret = bswap32(ret);
@@ -2320,7 +2320,7 @@ static uint64_t do_ld_8(CPUState *cpu, MMULookupPageData *p, int mmu_idx,
     } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
         uint8_t buf[8];
 
-        vivt_cache_read(p->addr, vivt_pa(p), p->haddr, buf, 8);
+        vivt_cache_read(p->addr, vivt_pa(p), buf, 8);
         ret = ldq_he_p(buf);
         if (memop & MO_BSWAP) {
             ret = bswap64(ret);
@@ -2592,7 +2592,7 @@ static uint64_t do_st_leN(CPUState *cpu, MMULookupPageData *p,
             buf[i] = v;
             v >>= 8;
         }
-        vivt_cache_write(p->addr, vivt_pa(p), p->haddr, buf, p->size);
+        vivt_cache_write(p->addr, vivt_pa(p), buf, p->size);
         return v;
     }
 
@@ -2687,7 +2687,7 @@ static void do_st_1(CPUState *cpu, MMULookupPageData *p, uint8_t val,
     } else if (unlikely(p->flags & TLB_DISCARD_WRITE)) {
         /* nothing */
     } else if (unlikely(p->flags & TLB_CACHE_SIM)) {
-        vivt_cache_write(p->addr, vivt_pa(p), p->haddr, &val, 1);
+        vivt_cache_write(p->addr, vivt_pa(p), &val, 1);
     } else {
         *(uint8_t *)p->haddr = val;
     }
@@ -2710,7 +2710,7 @@ static void do_st_2(CPUState *cpu, MMULookupPageData *p, uint16_t val,
             val = bswap16(val);
         }
         stw_he_p(buf, val);
-        vivt_cache_write(p->addr, vivt_pa(p), p->haddr, buf, 2);
+        vivt_cache_write(p->addr, vivt_pa(p), buf, 2);
     } else {
         /* Swap to host endian if necessary, then store. */
         if (memop & MO_BSWAP) {
@@ -2737,7 +2737,7 @@ static void do_st_4(CPUState *cpu, MMULookupPageData *p, uint32_t val,
             val = bswap32(val);
         }
         stl_he_p(buf, val);
-        vivt_cache_write(p->addr, vivt_pa(p), p->haddr, buf, 4);
+        vivt_cache_write(p->addr, vivt_pa(p), buf, 4);
     } else {
         /* Swap to host endian if necessary, then store. */
         if (memop & MO_BSWAP) {
@@ -2764,7 +2764,7 @@ static void do_st_8(CPUState *cpu, MMULookupPageData *p, uint64_t val,
             val = bswap64(val);
         }
         stq_he_p(buf, val);
-        vivt_cache_write(p->addr, vivt_pa(p), p->haddr, buf, 8);
+        vivt_cache_write(p->addr, vivt_pa(p), buf, 8);
     } else {
         /* Swap to host endian if necessary, then store. */
         if (memop & MO_BSWAP) {

@@ -19,7 +19,9 @@
  */
 
 #include "qemu/osdep.h"
+#ifndef CONFIG_USER_ONLY
 #include "exec/vivt-cache.h"
+#endif
 #include "qemu/qemu-print.h"
 #include "qemu/timer.h"
 #include "qemu/log.h"
@@ -338,6 +340,17 @@ static void arm_cpu_reset_hold(Object *obj, ResetType type)
     CPUARMState *env = &cpu->env;
 
     trace_arm_cpu_reset(arm_cpu_mp_affinity(cpu));
+
+#ifndef CONFIG_USER_ONLY
+    if (vivt_cache_on) {
+        /*
+         * Drop every line.  Carrying dirty ones across a reset would write
+         * data from the previous run over the freshly loaded image at the
+         * next clean or eviction.
+         */
+        vivt_cache_reset();
+    }
+#endif
 
     if (acc->parent_phases.hold) {
         acc->parent_phases.hold(obj, type);
@@ -2443,6 +2456,7 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
     }
 #endif
 
+#ifndef CONFIG_USER_ONLY
     /* Must be set before register_cp_regs_for_features() looks at it. */
     if (cpu->vivt_cache) {
         vivt_cache_on = true;
@@ -2453,7 +2467,9 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
         if (cpu->vivt_cache_ways_prop) {
             vivt_cache_ways = cpu->vivt_cache_ways_prop;
         }
+        vivt_cache_write_allocate = cpu->vivt_cache_wa_prop;
     }
+#endif
 
     register_cp_regs_for_features(cpu);
     arm_cpu_register_gdb_regs_for_features(cpu);
@@ -2566,6 +2582,9 @@ static const Property arm_cpu_properties[] = {
     DEFINE_PROP_BOOL("vivt-cache-trace", ARMCPU, vivt_cache_trace_prop, false),
     DEFINE_PROP_UINT32("vivt-cache-size", ARMCPU, vivt_cache_size_prop, 16384),
     DEFINE_PROP_UINT32("vivt-cache-ways", ARMCPU, vivt_cache_ways_prop, 4),
+    /* Feroceon/PJ1 allocates on a write miss, a plain ARM926 does not. */
+    DEFINE_PROP_BOOL("vivt-cache-write-allocate", ARMCPU, vivt_cache_wa_prop,
+                     true),
 };
 
 static const gchar *arm_gdb_arch_name(CPUState *cs)

@@ -1094,6 +1094,7 @@ struct ArchCPU {
     bool vivt_cache_trace_prop;
     uint32_t vivt_cache_size_prop;
     uint32_t vivt_cache_ways_prop;
+    bool vivt_cache_wa_prop;
 
     /* Specify the number of cores in this CPU cluster. Used for the L2CTLR
      * register.
