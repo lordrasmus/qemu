@@ -29,6 +29,10 @@
 #define VIVT_LINE_BITS   5
 #define VIVT_LINE_SIZE   (1u << VIVT_LINE_BITS)
 
+/* What the arm926 CPU model's cache type register describes. */
+#define VIVT_DEFAULT_SIZE  (16 * 1024)
+#define VIVT_DEFAULT_WAYS  4
+
 typedef struct VivtCacheLine {
     vaddr tag;              /* virtual address of the line, or 0 if !valid */
     hwaddr paddr;           /* physical address it was filled from */

@@ -22,8 +22,8 @@ bool vivt_cache_trace;
  * or hides stale aliases, so it follows the part being modelled.
  */
 bool vivt_cache_write_allocate = true;
-unsigned vivt_cache_size = 16 * 1024;   /* ARM926 default */
-unsigned vivt_cache_ways = 4;
+unsigned vivt_cache_size = VIVT_DEFAULT_SIZE;
+unsigned vivt_cache_ways = VIVT_DEFAULT_WAYS;
 
 static VivtCache cache;
 
@@ -54,6 +54,22 @@ void vivt_cache_init(void)
     cache.ways = vivt_cache_ways;
     cache.sets = nlines / cache.ways;
     cache.lines = g_new0(VivtCacheLine, nlines);
+
+    if (vivt_cache_size != VIVT_DEFAULT_SIZE ||
+        vivt_cache_ways != VIVT_DEFAULT_WAYS) {
+        /*
+         * The cache type register still says whatever the CPU model says.
+         * A guest that sizes its maintenance loops from it then walks the
+         * wrong number of sets and leaves part of the model dirty, which
+         * looks like a guest bug and is not one.  Linux' proc-feroceon
+         * reads it in cpu_feroceon_proc_init(); proc-arm926 does not, it
+         * cleans the whole cache with the test-and-clean loop and works on
+         * ranges by address, so it does not care.
+         */
+        warn_report("vivt-cache: geometry differs from the cache type "
+                    "register of the CPU model; a guest that sizes its "
+                    "maintenance from that register will not cover all of it");
+    }
 
     qemu_log("vivt-cache: %u bytes, %u-way, %u sets, %u byte lines, "
              "%s-allocate\n",
