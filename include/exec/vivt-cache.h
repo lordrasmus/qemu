@@ -13,8 +13,10 @@
  * Off unless the CPU property asks for it, since every access to a
  * simulated page then leaves the TCG fast path.
  *
- * What it does not model: the cache type register still reports what the
- * CPU model always reported, so a guest sizing its maintenance loops from
+ * What it does not model: there is no write buffer, so a missing drain
+ * after a clean is invisible here -- the write-back lands immediately.
+ * The cache type register still reports what the CPU model always
+ * reported, so a guest sizing its maintenance loops from
  * CTR will cover more than there is, which is harmless.  Feroceon's own
  * range operations (cp15, opc1 5, c15) are not implemented; a kernel built
  * for proc-feroceon rather than proc-arm926 would use them and its
