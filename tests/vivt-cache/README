@@ -1,0 +1,35 @@
+Bare-metal probes for the simulated virtually indexed data cache
+================================================================
+
+The cache is a debug aid: see include/exec/vivt-cache.h.  These probes
+exist to show that it behaves like the hardware it is shaped after, and,
+just as important, that they would notice if it did not.
+
+Each probe sets up a page table with two or more cached virtual aliases
+of one physical page, which is the situation such a cache gets wrong
+without maintenance, and talks to the PL011 at 0x101f1000.
+
+  probe1-aliasing     an alias reads the old frame until the writer
+                      cleans; a dirty line that is dropped instead of
+                      cleaned loses its data.  5 checks.
+  probe2-geometry     eviction across four ways, access sizes and
+                      alignment, a word straddling a line boundary, the
+                      uncached and write-through page attributes, and
+                      the cache enable bit in SCTLR.  19 checks.
+  probe3-maintenance  maintenance by set and way acting on one line and
+                      not on its neighbours, the allocation policy on a
+                      write miss, and maintenance of a line that is not
+                      there.  7 checks.
+
+With the model on, all three pass.  With it off, probes 1 and 2 fail:
+stock qemu keeps no cache at all, so what they ask for cannot happen.
+Probe 3 passes either way, as its checks are about maintenance that is a
+no-op without a cache.
+
+  make CROSS_COMPILE=arm-none-eabi-
+  make run QEMU=path/to/qemu-system-arm
+  make run-nocache QEMU=path/to/qemu-system-arm
+
+The probes read a location before dirtying it, so they hold under either
+allocation policy; probe3 reports which one is in force rather than
+demanding one.
