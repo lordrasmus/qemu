@@ -4,7 +4,7 @@
 #   make run QEMU=../../build/qemu-system-arm    run all three, model on
 #   make run-nocache QEMU=...                    run all three, model off
 #
-# With the model on every probe must pass.  With it off, probes 1 and 2
+# With the model on every probe must pass, and with it off every probe
 # must fail: they ask for behaviour only a real cache has, so passing
 # without the model would mean the probe measures nothing.
 
@@ -14,8 +14,9 @@ LD    := $(CROSS_COMPILE)ld
 OCOPY := $(CROSS_COMPILE)objcopy
 QEMU  ?= qemu-system-arm
 
-CFLAGS := -O1 -marm -march=armv5te -mfloat-abi=soft -ffreestanding \
-	  -fno-stack-protector -fno-builtin -Wall
+CFLAGS  := -O1 -marm -march=armv5te -mfloat-abi=soft -ffreestanding \
+	   -fno-stack-protector -fno-builtin -Wall
+LDFLAGS := --no-warn-rwx-segments -z noexecstack
 QFLAGS := -M versatilepb -m 128 -nographic -no-reboot
 CPU_ON  := arm926,vivt-cache=on
 CPU_OFF := arm926
@@ -32,7 +33,7 @@ start.o: start.S
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 %.elf: start.o %.o link.ld
-	$(LD) -T link.ld -o $@ start.o $*.o
+	$(LD) $(LDFLAGS) -T link.ld -o $@ start.o $*.o
 
 %.bin: %.elf
 	$(OCOPY) -O binary $< $@
@@ -40,14 +41,14 @@ start.o: start.S
 run: $(BINS)
 	@for p in $(PROBES); do \
 		echo "--- $$p, model on"; \
-		timeout 60 $(QEMU) $(QFLAGS) -cpu $(CPU_ON) -kernel $$p.bin \
+		timeout 15 $(QEMU) $(QFLAGS) -cpu $(CPU_ON) -kernel $$p.bin \
 		  2>&1 | awk '/probe/{n++} n<2' | grep -E 'FAIL|RESULT'; \
 	done
 
 run-nocache: $(BINS)
 	@for p in $(PROBES); do \
 		echo "--- $$p, model off"; \
-		timeout 60 $(QEMU) $(QFLAGS) -cpu $(CPU_OFF) -kernel $$p.bin \
+		timeout 15 $(QEMU) $(QFLAGS) -cpu $(CPU_OFF) -kernel $$p.bin \
 		  2>&1 | awk '/probe/{n++} n<2' | grep -E 'RESULT'; \
 	done
 

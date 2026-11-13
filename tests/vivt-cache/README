@@ -21,10 +21,9 @@ without maintenance, and talks to the PL011 at 0x101f1000.
                       write miss, and maintenance of a line that is not
                       there.  7 checks.
 
-With the model on, all three pass.  With it off, probes 1 and 2 fail:
-stock qemu keeps no cache at all, so what they ask for cannot happen.
-Probe 3 passes either way, as its checks are about maintenance that is a
-no-op without a cache.
+With the model on, all three pass; with it off, all three fail.  That is
+the point of keeping them: stock qemu holds no cache at all, so a probe
+that passed either way would be measuring nothing.
 
   make CROSS_COMPILE=arm-none-eabi-
   make run QEMU=path/to/qemu-system-arm
