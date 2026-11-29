@@ -184,6 +184,7 @@ struct CPUArchState {
     uint32_t gpr[32];
     uint32_t pc;
     uint32_t d[4];      /* d0.lo, d0.hi, d1.lo, d1.hi */
+    uint32_t loop_begin, loop_end, loop_count; /* zero-overhead loop */
 
     uint32_t sr[NUM_SR];
 

@@ -208,6 +208,52 @@ uint64_t HELPER(divr)(CPUNDS32State *env, uint32_t a, uint32_t b)
 
 /* System registers */
 
+/* BSE/BSP return the packed (new_rb << 32) | result pair. */
+uint64_t HELPER(bitstream)(CPUNDS32State *env, uint32_t ra, uint32_t rb,
+                           uint32_t rt, uint32_t pack)
+{
+    unsigned int n = rb & 0x1f, m = (rb >> 8) & 0x1f;
+    unsigned int sum = n + m;
+    bool underflow = (rb >> 30) & 1;
+    uint32_t result = rt, next_rb = rb, mask, field;
+
+    if (sum < 32) {
+        unsigned int count = m + 1;
+        unsigned int shift = 31 - n - count;
+        unsigned int consumed = n + count;
+
+        mask = count == 32 ? 0xffffffffu : (1u << count) - 1;
+        if (pack) {
+            field = (ra & mask) << shift;
+            result = (rt & ~(mask << shift)) | field;
+        } else {
+            field = (ra >> shift) & mask;
+            result = underflow ? (rt & ~mask) | field : field;
+        }
+        if (consumed >= 32) {
+            next_rb = (rb & ~0x3fu) | 0x20u | (1u << 31);
+        } else {
+            next_rb = (rb & ~0x1fu) | consumed;
+        }
+    } else {
+        unsigned int avail = 32 - n;
+
+        mask = avail == 32 ? 0xffffffffu : (1u << avail) - 1;
+        if (pack) {
+            field = (ra & mask) << n;
+            result = (rt & ~(mask << n)) | field;
+        } else {
+            field = (ra & mask) << m;
+            result = underflow ? (rt & ~(mask << m)) | field : field;
+        }
+        next_rb = (rb | (1u << 31) | (1u << 30)) & ~0x3fu;
+        next_rb |= 0x20u;
+        next_rb = (next_rb & ~(0x1fu << 8)) | ((sum - 32) << 8);
+        next_rb = (next_rb & ~(0x1fu << 16)) | (m << 16);
+    }
+    return ((uint64_t)next_rb << 32) | result;
+}
+
 uint32_t HELPER(mfsr)(CPUNDS32State *env, uint32_t idx)
 {
     switch (idx) {
@@ -235,7 +281,13 @@ void HELPER(mtsr)(CPUNDS32State *env, uint32_t idx, uint32_t val)
     case SR_INT_PEND2:
         return;
     case SR_IVB:
-        env->sr[idx] = (val & 0xffffe000) | (env->sr[idx] & 0x1ffe);
+        /*
+         * Bits 31..1 are writable: Linux sets IVBASE (31..16) and ESZ
+         * (15..14), which selects the exception vector spacing.  Keeping
+         * ESZ from the old value would leave every kernel vector at the
+         * 4-byte default instead of the 16-byte spacing Linux programs.
+         */
+        env->sr[idx] = (val & 0xfffffffeu) | (env->sr[idx] & 1u);
         return;
     case SR_PSW:
         env->sr[idx] = val;
