@@ -79,6 +79,11 @@ static void nds32_cpu_reset_hold(Object *obj, ResetType type)
 
     memset(env->gpr, 0, sizeof(env->gpr));
     memset(env->d, 0, sizeof(env->d));
+    memset(env->fpr, 0, sizeof(env->fpr));
+    env->fcsr = 0;
+    memset(&env->fp_status, 0, sizeof(env->fp_status));
+    set_float_rounding_mode(float_round_nearest_even, &env->fp_status);
+    set_float_default_nan_pattern(0x7f, &env->fp_status);
     memset(env->sr, 0, sizeof(env->sr));
     memset(env->tlb, 0, sizeof(env->tlb));
     env->tlb_rr = 0;
