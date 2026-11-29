@@ -1,0 +1,17 @@
+config ETRAX100LX
+    bool
+    default y
+    depends on CRIS
+    select VIRTIO_MMIO
+
+config AXIS
+    bool
+    default y
+    depends on CRIS
+    select ETRAXFS
+    select PFLASH_CFI02
+    select VIRTIO_MMIO
+
+config ETRAXFS
+   bool
+   select PTIMER
