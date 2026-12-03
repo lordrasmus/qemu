@@ -431,7 +431,16 @@ static void arm_sysctl_write(void *opaque, hwaddr offset,
         case BOARD_ID_PB926:
             if (s->lockval == LOCK_VALUE) {
                 s->resetlevel = val;
-                if (val & 0x100) {
+                if (val & 0x200) {
+                    /*
+                     * Not on the real board, which has no software
+                     * controlled power switch: bit 9 of SYS_RESETCTL is
+                     * reserved there, and a guest that halts leaves QEMU
+                     * spinning.  Shut the machine down instead, behind
+                     * the same lock the reset bit sits behind.
+                     */
+                    qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
+                } else if (val & 0x100) {
                     qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
                 }
             }
