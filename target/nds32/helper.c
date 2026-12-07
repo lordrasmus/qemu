@@ -10,6 +10,7 @@
 #include "cpu.h"
 #include "exec/helper-proto.h"
 #include "exec/log.h"
+#include "fpu/softfloat.h"
 #include "hw/core/cpu.h"
 #ifndef CONFIG_USER_ONLY
 #include "system/address-spaces.h"
@@ -208,6 +209,52 @@ uint64_t HELPER(divr)(CPUNDS32State *env, uint32_t a, uint32_t b)
 
 /* System registers */
 
+/* BSE/BSP return the packed (new_rb << 32) | result pair. */
+uint64_t HELPER(bitstream)(CPUNDS32State *env, uint32_t ra, uint32_t rb,
+                           uint32_t rt, uint32_t pack)
+{
+    unsigned int n = rb & 0x1f, m = (rb >> 8) & 0x1f;
+    unsigned int sum = n + m;
+    bool underflow = (rb >> 30) & 1;
+    uint32_t result = rt, next_rb = rb, mask, field;
+
+    if (sum < 32) {
+        unsigned int count = m + 1;
+        unsigned int shift = 31 - n - count;
+        unsigned int consumed = n + count;
+
+        mask = count == 32 ? 0xffffffffu : (1u << count) - 1;
+        if (pack) {
+            field = (ra & mask) << shift;
+            result = (rt & ~(mask << shift)) | field;
+        } else {
+            field = (ra >> shift) & mask;
+            result = underflow ? (rt & ~mask) | field : field;
+        }
+        if (consumed >= 32) {
+            next_rb = (rb & ~0x3fu) | 0x20u | (1u << 31);
+        } else {
+            next_rb = (rb & ~0x1fu) | consumed;
+        }
+    } else {
+        unsigned int avail = 32 - n;
+
+        mask = avail == 32 ? 0xffffffffu : (1u << avail) - 1;
+        if (pack) {
+            field = (ra & mask) << n;
+            result = (rt & ~(mask << n)) | field;
+        } else {
+            field = (ra & mask) << m;
+            result = underflow ? (rt & ~(mask << m)) | field : field;
+        }
+        next_rb = (rb | (1u << 31) | (1u << 30)) & ~0x3fu;
+        next_rb |= 0x20u;
+        next_rb = (next_rb & ~(0x1fu << 8)) | ((sum - 32) << 8);
+        next_rb = (next_rb & ~(0x1fu << 16)) | (m << 16);
+    }
+    return ((uint64_t)next_rb << 32) | result;
+}
+
 uint32_t HELPER(mfsr)(CPUNDS32State *env, uint32_t idx)
 {
     switch (idx) {
@@ -235,7 +282,13 @@ void HELPER(mtsr)(CPUNDS32State *env, uint32_t idx, uint32_t val)
     case SR_INT_PEND2:
         return;
     case SR_IVB:
-        env->sr[idx] = (val & 0xffffe000) | (env->sr[idx] & 0x1ffe);
+        /*
+         * Bits 31..1 are writable: Linux sets IVBASE (31..16) and ESZ
+         * (15..14), which selects the exception vector spacing.  Keeping
+         * ESZ from the old value would leave every kernel vector at the
+         * 4-byte default instead of the 16-byte spacing Linux programs.
+         */
+        env->sr[idx] = (val & 0xfffffffeu) | (env->sr[idx] & 1u);
         return;
     case SR_PSW:
         env->sr[idx] = val;
@@ -666,3 +719,443 @@ void nds32_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
     nds32_raise(env, VEC_GENERAL, itype, addr, true, retaddr);
 }
 #endif /* !CONFIG_USER_ONLY */
+
+/* FPU helpers.  Single registers are fpr[n]; fdN is fpr[2N + 1]:fpr[2N]. */
+
+static uint64_t read_fd(CPUNDS32State *env, unsigned int n)
+{
+    return ((uint64_t)env->fpr[2 * n] << 32) | env->fpr[2 * n + 1];
+}
+
+static void write_fd(CPUNDS32State *env, unsigned int n, uint64_t v)
+{
+    env->fpr[2 * n] = v >> 32;
+    env->fpr[2 * n + 1] = v;
+}
+
+/*
+ * The fused forms take the addend whenever it is a NaN, even against a
+ * signaling multiplicand, and otherwise the signaling multiplicand before the
+ * quiet one. No softfloat 3-operand rule orders them that way, so pick the
+ * result here and leave the arithmetic to float*_muladd. Measured on the
+ * Andes simulator for both widths; a propagated NaN is not negated by the
+ * nmadd and nmsub forms.
+ */
+static bool muladd_nan_s(float32 a, float32 b, float32 c, float32 *res,
+                         float_status *status)
+{
+    float32 sel;
+
+    if (!float32_is_any_nan(a) && !float32_is_any_nan(b) &&
+        !float32_is_any_nan(c)) {
+        return false;
+    }
+    if (float32_is_signaling_nan(a, status) ||
+        float32_is_signaling_nan(b, status) ||
+        float32_is_signaling_nan(c, status) ||
+        (float32_is_infinity(a) && float32_is_zero(b)) ||
+        (float32_is_zero(a) && float32_is_infinity(b))) {
+        float_raise(float_flag_invalid, status);
+    }
+    if (float32_is_any_nan(c)) {
+        sel = c;
+    } else if (float32_is_signaling_nan(a, status)) {
+        sel = a;
+    } else if (float32_is_signaling_nan(b, status)) {
+        sel = b;
+    } else if (float32_is_any_nan(a)) {
+        sel = a;
+    } else {
+        sel = b;
+    }
+    *res = float32_is_signaling_nan(sel, status)
+           ? float32_silence_nan(sel, status) : sel;
+    return true;
+}
+
+static float32 muladd_s(float32 a, float32 b, float32 c, unsigned int op,
+                        float_status *status)
+{
+    float32 nan;
+
+    if (muladd_nan_s(a, b, c, &nan, status)) {
+        return nan;
+    }
+    switch (op) {
+    case FPU_SP_MADD:
+        return float32_muladd(a, b, c, 0, status);
+    case FPU_SP_MSUB:
+        return float32_muladd(a, b, c, float_muladd_negate_product, status);
+    case FPU_SP_NMADD:
+        return float32_muladd(a, b, c, float_muladd_negate_result, status);
+    case FPU_SP_NMSUB:
+        return float32_muladd(a, b, c,
+                              float_muladd_negate_result |
+                              float_muladd_negate_product, status);
+    default:
+        return 0;
+    }
+}
+
+/* The double forms select a NaN the same way; see muladd_nan_s. */
+static bool muladd_nan_d(float64 a, float64 b, float64 c, float64 *res,
+                         float_status *status)
+{
+    float64 sel;
+
+    if (!float64_is_any_nan(a) && !float64_is_any_nan(b) &&
+        !float64_is_any_nan(c)) {
+        return false;
+    }
+    if (float64_is_signaling_nan(a, status) ||
+        float64_is_signaling_nan(b, status) ||
+        float64_is_signaling_nan(c, status) ||
+        (float64_is_infinity(a) && float64_is_zero(b)) ||
+        (float64_is_zero(a) && float64_is_infinity(b))) {
+        float_raise(float_flag_invalid, status);
+    }
+    if (float64_is_any_nan(c)) {
+        sel = c;
+    } else if (float64_is_signaling_nan(a, status)) {
+        sel = a;
+    } else if (float64_is_signaling_nan(b, status)) {
+        sel = b;
+    } else if (float64_is_any_nan(a)) {
+        sel = a;
+    } else {
+        sel = b;
+    }
+    *res = float64_is_signaling_nan(sel, status)
+           ? float64_silence_nan(sel, status) : sel;
+    return true;
+}
+
+static float64 muladd_d(float64 a, float64 b, float64 c, unsigned int op,
+                        float_status *status)
+{
+    float64 nan;
+
+    if (muladd_nan_d(a, b, c, &nan, status)) {
+        return nan;
+    }
+    switch (op) {
+    case FPU_SP_MADD:
+        return float64_muladd(a, b, c, 0, status);
+    case FPU_SP_MSUB:
+        return float64_muladd(a, b, c, float_muladd_negate_product, status);
+    case FPU_SP_NMADD:
+        return float64_muladd(a, b, c, float_muladd_negate_result, status);
+    case FPU_SP_NMSUB:
+        return float64_muladd(a, b, c,
+                              float_muladd_negate_result |
+                              float_muladd_negate_product, status);
+    default:
+        return 0;
+    }
+}
+
+void HELPER(fpu_sp3)(CPUNDS32State *env, uint32_t op, uint32_t rt,
+                     uint32_t ra, uint32_t rb)
+{
+    float32 a = env->fpr[ra], b = env->fpr[rb], d = env->fpr[rt], r = 0;
+
+    switch (op) {
+    case FPU_SP_ADD:
+        r = float32_add(a, b, &env->fp_status);
+        break;
+    case FPU_SP_SUB:
+        r = float32_sub(a, b, &env->fp_status);
+        break;
+    case FPU_SP_MUL:
+        r = float32_mul(a, b, &env->fp_status);
+        break;
+    case FPU_SP_DIV:
+        r = float32_div(a, b, &env->fp_status);
+        break;
+    case FPU_SP_MADD:
+    case FPU_SP_MSUB:
+    case FPU_SP_NMADD:
+    case FPU_SP_NMSUB:
+        r = muladd_s(a, b, d, op, &env->fp_status);
+        break;
+    case FPU_SP_CPYNS:
+        r = (a & 0x7fffffff) | (float32_is_neg(b) ? 0 : 0x80000000u);
+        break;
+    case FPU_SP_CPYS:
+        r = (a & 0x7fffffff) | (float32_is_neg(b) ? 0x80000000u : 0);
+        break;
+    case FPU_SP_CMOVNS:
+    case FPU_SP_CMOVZS:
+        /*
+         * The condition is the raw word of a single-precision register, so
+         * -0.0 counts as non-zero, and a move that does not happen leaves the
+         * destination alone rather than clearing it.
+         */
+        if ((b != 0) == (op == FPU_SP_CMOVNS)) {
+            env->fpr[rt] = a;
+        }
+        return;
+    default:
+        return;
+    }
+    env->fpr[rt] = r;
+}
+
+void HELPER(fpu_dp3)(CPUNDS32State *env, uint32_t op, uint32_t rt,
+                     uint32_t ra, uint32_t rb)
+{
+    float64 a = read_fd(env, ra), d = read_fd(env, rt), r = 0;
+    /* FCMOVND/FCMOVZD test a single-precision condition register. */
+    float64 b = (op == FPU_SP_CMOVNS || op == FPU_SP_CMOVZS) ?
+                env->fpr[rb] : read_fd(env, rb);
+
+    switch (op) {
+    case FPU_SP_ADD:
+        r = float64_add(a, b, &env->fp_status);
+        break;
+    case FPU_SP_SUB:
+        r = float64_sub(a, b, &env->fp_status);
+        break;
+    case FPU_SP_MUL:
+        r = float64_mul(a, b, &env->fp_status);
+        break;
+    case FPU_SP_DIV:
+        r = float64_div(a, b, &env->fp_status);
+        break;
+    case FPU_SP_MADD:
+    case FPU_SP_MSUB:
+    case FPU_SP_NMADD:
+    case FPU_SP_NMSUB:
+        r = muladd_d(a, b, d, op, &env->fp_status);
+        break;
+    case FPU_SP_CPYNS:
+        r = (a & 0x7fffffffffffffffULL) |
+            (float64_is_neg(b) ? 0 : 0x8000000000000000ULL);
+        break;
+    case FPU_SP_CPYS:
+        r = (a & 0x7fffffffffffffffULL) |
+            (float64_is_neg(b) ? 0x8000000000000000ULL : 0);
+        break;
+    case FPU_SP_CMOVNS:
+    case FPU_SP_CMOVZS:
+        if ((b != 0) == (op == FPU_SP_CMOVNS)) {
+            write_fd(env, rt, a);
+        }
+        return;
+    default:
+        return;
+    }
+    write_fd(env, rt, r);
+}
+
+/*
+ * A NaN converts to the most negative integer, and to zero for the unsigned
+ * forms, where softfloat saturates towards the maximum instead.  A NaN into a
+ * square root gives the default NaN rather than the operand.  Both measured on
+ * the Andes simulator with quiet and signaling NaNs of either sign.
+ */
+static uint32_t nan_to_int32(bool is_nan, bool is_signed, uint32_t saturated)
+{
+    if (!is_nan) {
+        return saturated;
+    }
+    return is_signed ? 0x80000000u : 0;
+}
+
+void HELPER(fpu_sp2)(CPUNDS32State *env, uint32_t op, uint32_t rt,
+                     uint32_t ra, uint32_t sel)
+{
+    float32 a = env->fpr[ra];
+    bool nan = float32_is_any_nan(a);
+    uint32_t r = 0;
+
+    if (op != FPU_SP_F2OP) {
+        return;
+    }
+    switch (sel) {
+    case FPU_F2OP_FS2D:
+        write_fd(env, rt, float32_to_float64(a, &env->fp_status));
+        return;
+    case FPU_F2OP_SQRT:
+        r = float32_sqrt(a, &env->fp_status);
+        if (nan) {
+            r = float32_default_nan(&env->fp_status);
+        }
+        break;
+    case FPU_F2OP_ABS:
+        r = float32_abs(a);
+        break;
+    /* fui2s and fsi2s convert the integer held in the source register. */
+    case FPU_F2OP_UI2F:
+        r = uint32_to_float32(a, &env->fp_status);
+        break;
+    case FPU_F2OP_I2F:
+        r = int32_to_float32((int32_t)a, &env->fp_status);
+        break;
+    case FPU_F2OP_FS2UI:
+        r = nan_to_int32(nan, false, float32_to_uint32(a, &env->fp_status));
+        break;
+    case FPU_F2OP_FS2UI_Z:
+        r = nan_to_int32(nan, false,
+                         float32_to_uint32_round_to_zero(a, &env->fp_status));
+        break;
+    case FPU_F2OP_FS2SI:
+        r = nan_to_int32(nan, true, float32_to_int32(a, &env->fp_status));
+        break;
+    case FPU_F2OP_FS2SI_Z:
+        r = nan_to_int32(nan, true,
+                         float32_to_int32_round_to_zero(a, &env->fp_status));
+        break;
+    default:
+        return;
+    }
+    env->fpr[rt] = r;
+}
+
+void HELPER(fpu_dp2)(CPUNDS32State *env, uint32_t op, uint32_t rt,
+                     uint32_t ra, uint32_t sel)
+{
+    float64 a = read_fd(env, ra);
+    bool nan = float64_is_any_nan(a);
+    uint32_t r = 0;
+
+    if (op != FPU_SP_F2OP) {
+        return;
+    }
+    switch (sel) {
+    case FPU_F2OP_FS2D:
+        env->fpr[rt] = float64_to_float32(a, &env->fp_status);
+        return;
+    case FPU_F2OP_SQRT:
+        {
+            float64 root = float64_sqrt(a, &env->fp_status);
+
+            write_fd(env, rt, nan ? float64_default_nan(&env->fp_status)
+                                  : root);
+        }
+        return;
+    case FPU_F2OP_ABS:
+        write_fd(env, rt, float64_abs(a));
+        return;
+    /* fui2d and fsi2d convert the integer in a single-precision register. */
+    case FPU_F2OP_UI2F:
+        write_fd(env, rt, uint32_to_float64(env->fpr[ra], &env->fp_status));
+        return;
+    case FPU_F2OP_I2F:
+        write_fd(env, rt, int32_to_float64((int32_t)env->fpr[ra],
+                                           &env->fp_status));
+        return;
+    case FPU_F2OP_FS2UI:
+        r = nan_to_int32(nan, false, float64_to_uint32(a, &env->fp_status));
+        break;
+    case FPU_F2OP_FS2UI_Z:
+        r = nan_to_int32(nan, false,
+                         float64_to_uint32_round_to_zero(a, &env->fp_status));
+        break;
+    case FPU_F2OP_FS2SI:
+        r = nan_to_int32(nan, true, float64_to_int32(a, &env->fp_status));
+        break;
+    case FPU_F2OP_FS2SI_Z:
+        r = nan_to_int32(nan, true,
+                         float64_to_int32_round_to_zero(a, &env->fp_status));
+        break;
+    default:
+        return;
+    }
+    env->fpr[rt] = r;
+}
+
+void HELPER(fpu_cmp_s)(CPUNDS32State *env, uint32_t op, uint32_t rt,
+                       uint32_t ra, uint32_t rb)
+{
+    float32 a = env->fpr[ra], b = env->fpr[rb];
+    bool result;
+
+    switch (op & ~1u) {
+    case FPU_CMP_EQ:
+        result = float32_eq_quiet(a, b, &env->fp_status);
+        break;
+    case FPU_CMP_LT:
+        result = float32_lt_quiet(a, b, &env->fp_status);
+        break;
+    case FPU_CMP_LE:
+        result = float32_le_quiet(a, b, &env->fp_status);
+        break;
+    case FPU_CMP_UN:
+        result = float32_unordered_quiet(a, b, &env->fp_status);
+        break;
+    default:
+        return;
+    }
+    env->fpr[rt] = result;
+}
+
+void HELPER(fpu_cmp_d)(CPUNDS32State *env, uint32_t op, uint32_t rt,
+                       uint32_t ra, uint32_t rb)
+{
+    float64 a = read_fd(env, ra), b = read_fd(env, rb);
+    bool result;
+
+    switch (op & ~1u) {
+    case FPU_CMP_EQ:
+        result = float64_eq_quiet(a, b, &env->fp_status);
+        break;
+    case FPU_CMP_LT:
+        result = float64_lt_quiet(a, b, &env->fp_status);
+        break;
+    case FPU_CMP_LE:
+        result = float64_le_quiet(a, b, &env->fp_status);
+        break;
+    case FPU_CMP_UN:
+        result = float64_unordered_quiet(a, b, &env->fp_status);
+        break;
+    default:
+        return;
+    }
+    env->fpr[rt] = result;
+}
+
+uint32_t HELPER(fpu_mf)(CPUNDS32State *env, uint32_t op, uint32_t reg)
+{
+    switch (op) {
+    case FPU_MOVE_SR:
+        return env->fpr[reg];
+    case FPU_MOVE_XR:
+        return reg ? env->fcsr : 0x1f;
+    default:
+        return 0;
+    }
+}
+
+/*
+ * fmfdr and fmtdr move a whole double one word at a time, so that the caller
+ * can pair the words with the general registers in the order the current byte
+ * order asks for.  Word 0 of a double register is its high word.
+ */
+uint32_t HELPER(fpu_mf_word)(CPUNDS32State *env, uint32_t reg, uint32_t high)
+{
+    return env->fpr[2 * reg + (high ? 0 : 1)];
+}
+
+void HELPER(fpu_mt_word)(CPUNDS32State *env, uint32_t val, uint32_t reg,
+                         uint32_t high)
+{
+    env->fpr[2 * reg + (high ? 0 : 1)] = val;
+}
+
+void HELPER(fpu_mt)(CPUNDS32State *env, uint32_t op, uint32_t val,
+                    uint32_t reg)
+{
+    switch (op) {
+    case FPU_MOVE_SR:
+        env->fpr[reg] = val;
+        break;
+    case FPU_MOVE_XR:
+        if (reg) {
+            env->fcsr = val;
+        }
+        break;
+    default:
+        break;
+    }
+}
