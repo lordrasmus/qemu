@@ -79,6 +79,22 @@ static void nds32_cpu_reset_hold(Object *obj, ResetType type)
 
     memset(env->gpr, 0, sizeof(env->gpr));
     memset(env->d, 0, sizeof(env->d));
+    memset(env->fpr, 0, sizeof(env->fpr));
+    env->fcsr = 0;
+    memset(&env->fp_status, 0, sizeof(env->fp_status));
+    set_float_rounding_mode(float_round_nearest_even, &env->fp_status);
+    set_float_default_nan_pattern(0x40, &env->fp_status);
+    /*
+     * Measured on the Andes simulator: a signaling NaN beats a quiet one and
+     * the first operand breaks a tie, while the fused forms return the addend
+     * and inf*0 propagates a NaN operand rather than forcing the default one.
+     * Softfloat asserts on the first NaN operand without these. The fused
+     * forms order their operands differently again and pick their result in
+     * muladd_nan_s(), so the 3-operand rule here is only a backstop.
+     */
+    set_float_2nan_prop_rule(float_2nan_prop_s_ab, &env->fp_status);
+    set_float_3nan_prop_rule(float_3nan_prop_cab, &env->fp_status);
+    set_float_infzeronan_rule(float_infzeronan_dnan_never, &env->fp_status);
     memset(env->sr, 0, sizeof(env->sr));
     memset(env->tlb, 0, sizeof(env->tlb));
     env->tlb_rr = 0;

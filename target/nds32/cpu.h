@@ -16,6 +16,7 @@
 #include "exec/page-protection.h"
 #include "exec/target_page.h"
 #include "exec/cputlb.h"
+#include "fpu/softfloat.h"
 #include "hw/core/registerfields.h"
 
 typedef struct CPUArchState CPUNDS32State;
@@ -123,6 +124,39 @@ FIELD(TLB_MISC, CID, 4, 9)
 #define MISC_CTL_SP_SHADOW_EN   (1u << 4)
 #define INT_MASK_IDIVZE         (1u << 30)
 
+/* FPU operations, shared by the translator and the helpers. */
+enum {
+    FPU_SP_ADD = 0,
+    FPU_SP_SUB,
+    FPU_SP_CPYNS,
+    FPU_SP_CPYS,
+    FPU_SP_MADD,
+    FPU_SP_MSUB,
+    FPU_SP_CMOVNS,
+    FPU_SP_CMOVZS,
+    FPU_SP_NMADD,
+    FPU_SP_NMSUB,
+    FPU_SP_MUL = 12,
+    FPU_SP_DIV,
+    FPU_SP_F2OP = 15,
+    FPU_F2OP_FS2D = 0,
+    FPU_F2OP_FS2UI = 0x10,
+    FPU_F2OP_FS2UI_Z = 0x14,
+    FPU_F2OP_FS2SI = 0x18,
+    FPU_F2OP_FS2SI_Z = 0x1c,
+    FPU_F2OP_SQRT = 1,
+    FPU_F2OP_ABS = 5,
+    FPU_F2OP_UI2F = 8,
+    FPU_F2OP_I2F = 0xc,
+    FPU_CMP_EQ = 0,
+    FPU_CMP_LT = 2,
+    FPU_CMP_LE = 4,
+    FPU_CMP_UN = 6,
+    FPU_MOVE_SR = 0,
+    FPU_MOVE_DR = 1,
+    FPU_MOVE_XR = 0x0c,
+};
+
 /* Interruption vectors */
 enum {
     VEC_RESET = 0,
@@ -184,6 +218,10 @@ struct CPUArchState {
     uint32_t gpr[32];
     uint32_t pc;
     uint32_t d[4];      /* d0.lo, d0.hi, d1.lo, d1.hi */
+    uint32_t fpr[32];   /* FPU single registers; fdN is fpr[2N]:fpr[2N + 1] */
+    uint32_t fcsr;      /* FPU control/status register (CP0 coprocessor 0) */
+    float_status fp_status;
+    uint32_t loop_begin, loop_end, loop_count; /* zero-overhead loop */
 
     uint32_t sr[NUM_SR];
 
