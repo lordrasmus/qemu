@@ -168,6 +168,23 @@ COMPUTE_FPRF(float32)
 COMPUTE_FPRF(float64)
 COMPUTE_FPRF(float128)
 
+/*
+ * A single-precision result is held in double format, where a value
+ * below the single-precision normal range still looks normal.  FPRF
+ * describes it in the target format, so report it as denormalized.
+ */
+void HELPER(compute_fprf_float64r32)(CPUPPCState *env, float64 arg)
+{
+    HELPER(compute_fprf_float64)(env, arg);
+    if (float64_is_normal(arg) &&
+        extract64(arg, 52, 11) < 1023 - 126) {
+        bool neg = float64_is_neg(arg);
+
+        env->fpscr = (env->fpscr & ~FP_FPRF) |
+                     ((neg ? 0x18 : 0x14) << FPSCR_FPRF);
+    }
+}
+
 /* Floating-point invalid operations exception */
 static void finish_invalid_op_excp(CPUPPCState *env, int op, uintptr_t retaddr)
 {
