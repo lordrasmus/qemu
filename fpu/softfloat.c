@@ -234,7 +234,8 @@ static inline bool can_use_fpu(const float_status *s)
         return false;
     }
     return likely(s->float_exception_flags & float_flag_inexact &&
-                  get_float_rounding_mode(s) == float_round_nearest_even);
+                  get_float_rounding_mode(s) == float_round_nearest_even &&
+                  !s->report_rounded_up);
 }
 
 /*

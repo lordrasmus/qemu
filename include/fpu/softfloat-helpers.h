@@ -136,6 +136,11 @@ static inline void set_float_e4m3_nan_is_snan(bool val, float_status *status)
     status->e4m3_nan_is_snan = val;
 }
 
+static inline void set_float_report_rounded_up(bool val, float_status *status)
+{
+    status->report_rounded_up = val;
+}
+
 static inline void set_float_rebias_overflow(bool val, float_status *status)
 {
     status->rebias_overflow = val;
@@ -144,6 +149,11 @@ static inline void set_float_rebias_overflow(bool val, float_status *status)
 static inline void set_float_rebias_underflow(bool val, float_status *status)
 {
     status->rebias_underflow = val;
+}
+
+static inline bool get_float_report_rounded_up(const float_status *status)
+{
+    return status->report_rounded_up;
 }
 
 static inline FloatRoundMode get_float_rounding_mode(const float_status *status)

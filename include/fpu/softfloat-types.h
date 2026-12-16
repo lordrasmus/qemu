@@ -179,6 +179,12 @@ enum {
      * wasn't actually carried out (divide-by-zero; invalid))
      */
     float_flag_input_denormal_used = 0x4000,
+    /*
+     * Rounding incremented the fraction (an overflow to infinity alone
+     * does not count).  Only raised when the target asks for it with
+     * set_float_report_rounded_up(), e.g. for PowerPC's FPSCR[FR].
+     */
+    float_flag_rounded_up      = 0x8000,
 };
 
 typedef uint16_t FloatExceptionFlags;
@@ -436,6 +442,8 @@ typedef struct float_status {
      * the OCP E4M3 format an SNaN or QNaN?
      */
     bool e4m3_nan_is_snan : 1;
+    /* raise float_flag_rounded_up */
+    bool report_rounded_up : 1;
     Float2NaNPropRule float_2nan_prop_rule : 3;
     Float3NaNPropRule float_3nan_prop_rule : 7;
     FloatInfZeroNaNRule float_infzeronan_rule: 3;

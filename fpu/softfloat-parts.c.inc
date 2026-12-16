@@ -291,6 +291,22 @@ static void partsN(uncanon_e4m3_overflow)(FloatPartsN *p, float_status *s,
     }
 }
 
+#ifndef ROUND_CARRIES_DEFINED
+#define ROUND_CARRIES_DEFINED
+/*
+ * Does adding the rounding increment to the discarded bits carry into
+ * the kept ones, i.e. does rounding increase the magnitude?
+ */
+static inline bool round_carries(uint64_t lo, uint64_t inc,
+                                 uint64_t round_mask)
+{
+    uint64_t rest = lo & round_mask;
+    uint64_t sum = rest + inc;
+
+    return round_mask == UINT64_MAX ? sum < rest : sum > round_mask;
+}
+#endif
+
 static void partsN(uncanon_normal)(FloatPartsN *p, float_status *s,
                                    const FloatFmt *fmt, bool saturate)
 {
@@ -351,6 +367,9 @@ static void partsN(uncanon_normal)(FloatPartsN *p, float_status *s,
     if (likely(exp > 0)) {
         if (p->frac_lo & round_mask) {
             flags |= float_flag_inexact;
+            if (round_carries(p->frac_lo, inc, round_mask)) {
+                flags |= float_flag_rounded_up;
+            }
             if (fracN(addi)(p, p, inc)) {
                 fracN(shr)(p, 1);
                 p->frac_hi |= DECOMPOSED_IMPLICIT_BIT;
@@ -408,6 +427,9 @@ static void partsN(uncanon_normal)(FloatPartsN *p, float_status *s,
         exp += fmt->exp_re_bias;
         if (p->frac_lo & round_mask) {
             flags |= float_flag_inexact;
+            if (round_carries(p->frac_lo, inc, round_mask)) {
+                flags |= float_flag_rounded_up;
+            }
             if (fracN(addi)(p, p, inc)) {
                 fracN(shr)(p, 1);
                 p->frac_hi |= DECOMPOSED_IMPLICIT_BIT;
@@ -459,6 +481,9 @@ static void partsN(uncanon_normal)(FloatPartsN *p, float_status *s,
                 break;
             }
             flags |= float_flag_inexact;
+            if (round_carries(p->frac_lo, inc, round_mask)) {
+                flags |= float_flag_rounded_up;
+            }
             fracN(addi)(p, p, inc);
             p->frac_lo &= ~round_mask;
         }
@@ -470,6 +495,7 @@ static void partsN(uncanon_normal)(FloatPartsN *p, float_status *s,
             if (get_flush_to_zero(s)) {
                 assert(!get_ftz_before_rounding(s));
                 flags |= float_flag_output_denormal_flushed;
+                flags &= ~float_flag_rounded_up;
                 p->cls = float_class_zero;
                 exp = 0;
                 fracN(clear)(p);
@@ -482,6 +508,9 @@ static void partsN(uncanon_normal)(FloatPartsN *p, float_status *s,
         }
     }
     p->exp = exp;
+    if (!get_float_report_rounded_up(s)) {
+        flags &= ~float_flag_rounded_up;
+    }
     float_raise(flags, s);
 }
 
