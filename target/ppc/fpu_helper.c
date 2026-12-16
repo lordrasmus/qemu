@@ -456,6 +456,10 @@ static void do_float_check_status(CPUPPCState *env, bool change_fi,
     if (change_fi) {
         env->fpscr = FIELD_DP64(env->fpscr, FPSCR, FI,
                                 !!(status & float_flag_inexact));
+        env->fpscr &= ~FP_FR;
+        if (status & float_flag_rounded_up) {
+            env->fpscr |= FP_FR;
+        }
     }
 
     if (cs->exception_index == POWERPC_EXCP_PROGRAM &&
@@ -551,25 +555,37 @@ static uint64_t float_invalid_cvt(CPUPPCState *env, int flags,
     return flags & float_flag_invalid_cvti ? ret : ret_nan;
 }
 
-#define FPU_FCTI(op, cvt, nanval)                                      \
+/*
+ * FPSCR[FR]: the rounded integer is farther from zero than the operand,
+ * i.e. it differs from the truncated one.
+ */
+#define FPU_FCTI(op, cvt, trunc, nanval)                               \
 uint64_t HELPER(op)(CPUPPCState *env, float64 arg)                     \
 {                                                                      \
     uint64_t ret = float64_to_##cvt(arg, &env->fp_status);             \
     int flags = get_float_exception_flags(&env->fp_status);            \
     if (unlikely(flags & float_flag_invalid)) {                        \
         ret = float_invalid_cvt(env, flags, ret, nanval, 1, GETPC());  \
+    } else if (flags & float_flag_inexact) {                           \
+        uint64_t t = float64_to_##trunc(arg, &env->fp_status);         \
+        set_float_exception_flags(flags, &env->fp_status);             \
+        if (t != ret) {                                                \
+            float_raise(float_flag_rounded_up, &env->fp_status);       \
+        }                                                              \
     }                                                                  \
     return ret;                                                        \
 }
 
-FPU_FCTI(FCTIW, int32, 0x80000000U)
-FPU_FCTI(FCTIWZ, int32_round_to_zero, 0x80000000U)
-FPU_FCTI(FCTIWU, uint32, 0x00000000U)
-FPU_FCTI(FCTIWUZ, uint32_round_to_zero, 0x00000000U)
-FPU_FCTI(FCTID, int64, 0x8000000000000000ULL)
-FPU_FCTI(FCTIDZ, int64_round_to_zero, 0x8000000000000000ULL)
-FPU_FCTI(FCTIDU, uint64, 0x0000000000000000ULL)
-FPU_FCTI(FCTIDUZ, uint64_round_to_zero, 0x0000000000000000ULL)
+FPU_FCTI(FCTIW, int32, int32_round_to_zero, 0x80000000U)
+FPU_FCTI(FCTIWZ, int32_round_to_zero, int32_round_to_zero, 0x80000000U)
+FPU_FCTI(FCTIWU, uint32, uint32_round_to_zero, 0x00000000U)
+FPU_FCTI(FCTIWUZ, uint32_round_to_zero, uint32_round_to_zero, 0x00000000U)
+FPU_FCTI(FCTID, int64, int64_round_to_zero, 0x8000000000000000ULL)
+FPU_FCTI(FCTIDZ, int64_round_to_zero, int64_round_to_zero,
+         0x8000000000000000ULL)
+FPU_FCTI(FCTIDU, uint64, uint64_round_to_zero, 0x0000000000000000ULL)
+FPU_FCTI(FCTIDUZ, uint64_round_to_zero, uint64_round_to_zero,
+         0x0000000000000000ULL)
 
 #define FPU_FCFI(op, cvtr, is_single)                      \
 uint64_t HELPER(op)(CPUPPCState *env, uint64_t arg)        \
