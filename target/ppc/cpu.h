@@ -846,6 +846,8 @@ enum {
     POWERPC_FLAG_BHRB      = 0x01000000,
     /* Use PPE42-specific behavior                                           */
     POWERPC_FLAG_PPE42     = 0x02000000,
+    /* e300 FPU: frsqrte table, fctiw upper word, FPRF kept on VXCVI         */
+    POWERPC_FLAG_E300_FPU  = 0x04000000,
 };
 
 /*

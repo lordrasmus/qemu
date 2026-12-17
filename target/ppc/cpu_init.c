@@ -3402,7 +3402,8 @@ POWERPC_FAMILY(e300)(ObjectClass *oc, const void *data)
     pcc->bus_model = PPC_FLAGS_INPUT_6xx;
     pcc->bfd_mach = bfd_mach_ppc_603;
     pcc->flags = POWERPC_FLAG_TGPR | POWERPC_FLAG_SE |
-                 POWERPC_FLAG_BE | POWERPC_FLAG_BUS_CLK;
+                 POWERPC_FLAG_BE | POWERPC_FLAG_BUS_CLK |
+                 POWERPC_FLAG_E300_FPU;
 }
 
 static void init_proc_604(CPUPPCState *env)

@@ -779,13 +779,55 @@ float64 HELPER(name)(CPUPPCState *env, float64 arg)                           \
     return ret;                                                               \
 }
 
+/*
+ * The e300 looks frsqrte up in a table indexed by the exponent's parity
+ * and the top four fraction bits; the result has seven fraction bits and
+ * sets neither XX, FI nor FR.  Measured on an MPC8306 for every input
+ * pattern of the top 16 fraction bits and every exponent, subnormals
+ * included.  Table entries are the top 12 fraction bits of the result.
+ */
+static const uint16_t e300_frsqrte_table[2][16] = {
+    { 0xf80, 0xea0, 0xdc0, 0xd00, 0xc40, 0xba0, 0xb00, 0xa60,
+      0x9e0, 0x960, 0x8e0, 0x860, 0x800, 0x7a0, 0x720, 0x6c0 },
+    { 0x640, 0x5a0, 0x500, 0x480, 0x400, 0x380, 0x320, 0x2a0,
+      0x240, 0x1e0, 0x1a0, 0x140, 0x100, 0x0a0, 0x060, 0x020 },
+};
+
+static float64 e300_frsqrte(float64 arg)
+{
+    int exp = extract64(arg, 52, 11);
+    uint64_t frac = extract64(arg, 0, 52);
+    int k, odd;
+
+    if (exp == 0) {
+        /* subnormal: normalize */
+        int shift = clz64(frac) - 11;
+
+        frac = (frac << shift) & MAKE_64BIT_MASK(0, 52);
+        exp = 1 - shift;
+    }
+    k = exp - 1023;
+    odd = k & 1;
+    exp = 1023 - 1 - (k - odd) / 2;
+    return make_float64(((uint64_t)exp << 52) |
+                        ((uint64_t)e300_frsqrte_table[odd][frac >> 48] << 40));
+}
+
 #define FPU_FRSQRTE(name, op)                                                 \
 float64 HELPER(name)(CPUPPCState *env, float64 arg)                           \
 {                                                                             \
+    float64 rets, retd;                                                       \
+    int flags;                                                                \
+                                                                              \
+    if ((env->flags & POWERPC_FLAG_E300_FPU) && !float64_is_neg(arg) &&      \
+        !float64_is_zero(arg) && !float64_is_infinity(arg) &&                 \
+        !float64_is_any_nan(arg)) {                                           \
+        return e300_frsqrte(arg);                                             \
+    }                                                                         \
     /* "Estimate" the reciprocal with actual division.  */                    \
-    float64 rets = float64_sqrt(arg, &env->fp_status);                        \
-    float64 retd = op(float64_one, rets, &env->fp_status);                    \
-    int flags = get_float_exception_flags(&env->fp_status);                   \
+    rets = float64_sqrt(arg, &env->fp_status);                                \
+    retd = op(float64_one, rets, &env->fp_status);                            \
+    flags = get_float_exception_flags(&env->fp_status);                       \
                                                                               \
     if (unlikely(flags & float_flag_invalid)) {                               \
         float_invalid_op_sqrt(env, flags, 1, GETPC());                        \
