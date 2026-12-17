@@ -576,13 +576,31 @@ static uint64_t float_invalid_cvt(CPUPPCState *env, int flags,
  * FPSCR[FR]: the rounded integer is farther from zero than the operand,
  * i.e. it differs from the truncated one.
  */
-#define FPU_FCTI(op, cvt, trunc, nanval)                               \
+/*
+ * The upper word of an fctiw/fctiwz result is undefined.  The e300
+ * writes 0xfff80000 there, with the low bit set when a negative operand
+ * gives 0 (measured on an MPC8306), and leaves FPRF alone on VXCVI.
+ */
+static uint64_t e300_fctiw_result(CPUPPCState *env, float64 arg,
+                                  uint64_t ret)
+{
+    uint32_t hi = 0xfff80000;
+
+    if (float64_is_neg(arg) && (uint32_t)ret == 0) {
+        hi |= 1;
+    }
+    return deposit64((uint32_t)ret, 32, 32, hi);
+}
+
+#define FPU_FCTI(op, cvt, trunc, nanval, word)                         \
 uint64_t HELPER(op)(CPUPPCState *env, float64 arg)                     \
 {                                                                      \
+    bool e300 = word && (env->flags & POWERPC_FLAG_E300_FPU);          \
     uint64_t ret = float64_to_##cvt(arg, &env->fp_status);             \
     int flags = get_float_exception_flags(&env->fp_status);            \
     if (unlikely(flags & float_flag_invalid)) {                        \
-        ret = float_invalid_cvt(env, flags, ret, nanval, 1, GETPC());  \
+        ret = float_invalid_cvt(env, flags, ret, nanval, !e300,        \
+                                GETPC());                              \
     } else if (flags & float_flag_inexact) {                           \
         uint64_t t = float64_to_##trunc(arg, &env->fp_status);         \
         set_float_exception_flags(flags, &env->fp_status);             \
@@ -590,19 +608,23 @@ uint64_t HELPER(op)(CPUPPCState *env, float64 arg)                     \
             float_raise(float_flag_rounded_up, &env->fp_status);       \
         }                                                              \
     }                                                                  \
+    if (e300) {                                                        \
+        ret = e300_fctiw_result(env, arg, ret);                        \
+    }                                                                  \
     return ret;                                                        \
 }
 
-FPU_FCTI(FCTIW, int32, int32_round_to_zero, 0x80000000U)
-FPU_FCTI(FCTIWZ, int32_round_to_zero, int32_round_to_zero, 0x80000000U)
-FPU_FCTI(FCTIWU, uint32, uint32_round_to_zero, 0x00000000U)
-FPU_FCTI(FCTIWUZ, uint32_round_to_zero, uint32_round_to_zero, 0x00000000U)
-FPU_FCTI(FCTID, int64, int64_round_to_zero, 0x8000000000000000ULL)
+FPU_FCTI(FCTIW, int32, int32_round_to_zero, 0x80000000U, true)
+FPU_FCTI(FCTIWZ, int32_round_to_zero, int32_round_to_zero, 0x80000000U, true)
+FPU_FCTI(FCTIWU, uint32, uint32_round_to_zero, 0x00000000U, false)
+FPU_FCTI(FCTIWUZ, uint32_round_to_zero, uint32_round_to_zero, 0x00000000U,
+         false)
+FPU_FCTI(FCTID, int64, int64_round_to_zero, 0x8000000000000000ULL, false)
 FPU_FCTI(FCTIDZ, int64_round_to_zero, int64_round_to_zero,
-         0x8000000000000000ULL)
-FPU_FCTI(FCTIDU, uint64, uint64_round_to_zero, 0x0000000000000000ULL)
+         0x8000000000000000ULL, false)
+FPU_FCTI(FCTIDU, uint64, uint64_round_to_zero, 0x0000000000000000ULL, false)
 FPU_FCTI(FCTIDUZ, uint64_round_to_zero, uint64_round_to_zero,
-         0x0000000000000000ULL)
+         0x0000000000000000ULL, false)
 
 #define FPU_FCFI(op, cvtr, is_single)                      \
 uint64_t HELPER(op)(CPUPPCState *env, uint64_t arg)        \
