@@ -4364,6 +4364,7 @@ embedded_firmware = {
   'mips64el': mips_firmware,
   'ppc': ['pc-bios/openbios-ppc', 'pc-bios/qemu_vga.ndrv',
           'pc-bios/vgabios-stdvga.bin'],
+  'ppc64': ['pc-bios/slof.bin', 'pc-bios/vgabios-stdvga.bin'],
   'riscv32': ['pc-bios/opensbi-riscv32-generic-fw_dynamic.bin'],
   'riscv64': ['pc-bios/opensbi-riscv64-generic-fw_dynamic.bin'],
   'sh4': ['pc-bios/efi-rtl8139.rom'],
